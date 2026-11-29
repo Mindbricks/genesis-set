@@ -193,9 +193,14 @@ Three actors, all through the PUBLIC auth surface:
 - **super-admin.** The blueprint's bootstrap credential
   (`authentication` -> `loginDefinition.userSettings.superAdminIdentifier` / `superAdminPassword`),
   inserted once when absent. In a Genesis project that value should be an `$ENV:` reference
-  (`compiler-api.md`). The suite resolves it at runtime from environment variables you name (the
-  same variables the blueprint references) and nowhere else: not a literal in `config.mjs`, not
-  a line in a report, not a committed file. Never print it, `cat` it or paste it into a prompt.
+  (`compiler-api.md`), the identifier as well as the password. The generated nodejs env files
+  carry both references as they are (`SUPER_ADMIN_IDENTIFIER=$ENV:NAME`) and the service reads
+  NAME at boot; an identifier variable left unset seeds the default `admin@admin.com`
+  (`+10000000000` when mobile is primary), so log in with that, or set the variable before the
+  first boot (the row is seeded once). The suite resolves it at runtime from environment
+  variables you name (the same variables the blueprint references) and nowhere else: not a
+  literal in `config.mjs`, not a line in a report, not a committed file. Never print it, `cat`
+  it or paste it into a prompt.
 
 Sessions are memoised per process, and a bootstrap failure degrades instead of aborting:
 `superAdmin()` that cannot log in throws `SkipError('BLOCKED-IDENTITY: ...')`, `staff()` inherits
@@ -251,7 +256,21 @@ discipline on top of them:
 3. **Path B** (operator fallback): `POST /v1/payments/admin/simulate-capture/order/:orderId` as
    super-admin. A staff session answers `403 OPERATOR_REQUIRED`; do not grant the capability to
    the test role to make it pass. It needs the payment ticket Path A creates (else 404 "no payment
-   ticket").
+   ticket"). It answers whenever the probe says `mock: true` on a non-production slot, blank keys
+   included (no `CREDENTIAL_MODE` line to set by hand). Live keys answer `404` (`reason:
+   "key-mode-live"`) and a production slot `404` (`reason: "production"`), whatever the mock says;
+   real sandbox test keys without the mock answer `409 SIMULATE_CAPTURE_REAL_PROVIDER` (capture
+   those through the provider's own sandbox checkout).
+   **A stray capture of an earlier attempt** (the paid-twice / refund-review case): once the order's
+   first attempt has ended without a capture (its payment reads `failed` or `canceled`), start
+   the order again. The restart cancels the old payment at the mock (Stripe) and lists it in the
+   ticket's `metadata.retiredAttempts`; read the old id there (`GET .../paymentbyorderid/:orderId`
+   as super-admin). Then call Path B with body `{ "paymentId": "<the old payment id>" }`.
+   Only an id the ticket lists there is admitted (`409 SIMULATE_CAPTURE_NOT_RETIRED` otherwise). The
+   answer carries `retiredAttempt: true` and `ticketStatus`: the order's payment reads
+   `captured_after_cancel` (not paid), or, when the new attempt already paid the order, stays
+   `success` with the capture listed under `metadata.retiredAttemptCaptures` (the one to refund).
+   Assert that no paid-side effect ran for it.
 4. **Poll the order** (a handful of 1.5 s reads) until its status leaves the pending family, and
    assert on the ORDER's state, not on the payment call's 200.
 5. **Read `transport`, not the brand.** `mock: true` says the credentials are blank; `transport`
@@ -278,14 +297,15 @@ suite calls it with `ctx.superAdmin()`.
 
 | Route | What it does |
 |---|---|
-| `GET /admin/test-transport` | census: declared and subscribed kafka topics, every cron job (with `registrationFailed`), the internal-call API names. Read it instead of guessing a name |
+| `GET /admin/test-transport` | census: declared and subscribed kafka topics, every cron job (with `registrationFailed`), the internal-call API names. A cron entry's `kind` is `controller` (a Business API cron controller) or `cronJob` (a `services[].cronJobs` library function, with `enabled`). Read it instead of guessing a name |
 | `POST /admin/test-transport/kafka/publish` `{ topic, data, type?, old?, tenantCodename?, tenantId? }` | publishes through the service's own publisher (topic scope, envelope, scrub), so the consumer sees what production hands it. Call it on the service that OWNS the consumer: a topic outside its census is `400 TEST_TRANSPORT_TOPIC_NOT_CONSUMED`; a dropped publish is `503 TEST_TRANSPORT_PUBLISH_DROPPED`. `subscribed: false` means delivered but nobody listens. On a multi-tenant project the event goes out in the root tenant unless you name the tenant; unknown codename is `404 TEST_TRANSPORT_TENANT_NOT_FOUND` |
-| `POST /admin/test-transport/crons/:name/run-now` `{ inputData? }` | runs the job once and waits. `ran: true` is the transport's verdict; assert on `outcome.httpStatus` / `outcome.output`, because a sweep that refused (400) also "ran". A handler that threw reports `outcome.httpStatus: 500` |
+| `POST /admin/test-transport/crons/:name/run-now` `{ inputData? }` | runs the job once and waits. `ran: true` is the transport's verdict. For a controller assert on `outcome.httpStatus` / `outcome.output`, because a sweep that refused (400) also "ran"; a handler that threw reports `outcome.httpStatus: 500`. For a `cronJob` the run is the job runner's own manual run (recorded in `sys_cronJobRun`, a disabled job included, the once rule kept): `outcome.outcome` is `succeeded`, `failed` (with `outcome.error`) or `timed_out`, and a run the runner skipped is `ran: false` with `outcome.reason` (`alreadySucceeded`, `inProgress`, `storeUnavailable`, ...). A cron job takes no `inputData` (`400 TEST_TRANSPORT_CRON_INPUT_UNSUPPORTED`) |
 | `POST /admin/test-transport/internal/:apiName` `{ params? }` | invokes the internal-call API through the same registry a designer script uses. `invoked: true` is the transport's verdict; the API's own is `outcome.failed` / `outcome.httpStatus` / `outcome.errorCode` |
-| `POST /admin/test-transport/machine-token` `{ targetService?, ttlSeconds? }` | mints a service-signed token (default 120 s, ceiling 300 s; a longer one is refused with `TEST_TRANSPORT_TTL_TOO_LONG`, never clamped). Send it as `x-m2m-token` to the machine-only API. It verifies only on the slot that minted it, so mint and call on the same deployment. A target in a language whose verifier does not check that binding answers `422 TEST_TRANSPORT_TARGET_UNVERIFIED` |
+| `POST /admin/test-transport/machine-token` `{ targetService?, ttlSeconds?, tenantCodename?, tenantId? }` | mints a service-signed token (default 120 s, ceiling 300 s; a longer one is refused with `TEST_TRANSPORT_TTL_TOO_LONG`, never clamped). Send it as `x-m2m-token` to the machine-only API. On a multi-tenant project name the tenant the call acts in (`tenantCodename`, `tenantId` or the tenant header, checked like the publish door): it is signed as the `callerTenantId` claim, the callee runs in that tenant (`this.callerTenantId`), and the answer echoes `callerTenantId`; without one a tenant-level api answers `403 M2M_TENANT_REQUIRED` unless the call carries the tenant header. It verifies only on the slot that minted it, so mint and call on the same deployment. For a `targetService` other than the minting service, the mint first asks the target's own JWKS document for its current language (`GET <target address>/.well-known/jwks/services/<PROJECT_ID>/<target>`, member `mbLanguage`, at the `SERVICE_<NAME>_URL` / `AUTH_SERVICE_URL` the minting service has for it, no cache, 3 s). A target in a language whose verifier does not check that binding, a target that does not answer, a document without `mbLanguage` (a hand-made key host serving only `{ keys }`), and a peer whose key is pinned (`SERVICE_<NAME>_PUBLIC_KEY_PEM`) all answer `422 TEST_TRANSPORT_TARGET_UNVERIFIED`; `extra.targetLanguage` says which (`unknown` when nothing answered). A rust peer does not publish that document yet, so on a self-hosted build a mint for a rust peer is refused until it does |
 
 Other refusals: `TEST_TRANSPORT_LOGIN_REQUIRED` (no session), `TEST_TRANSPORT_CRON_UNKNOWN`,
-`TEST_TRANSPORT_NO_SCHEDULER`, `TEST_TRANSPORT_API_UNKNOWN`. The minting service is the issuer, so
+`TEST_TRANSPORT_CRON_AMBIGUOUS` (409: a controller and a cron job share the name; rename one),
+`TEST_TRANSPORT_NO_SCHEDULER` (the service has neither), `TEST_TRANSPORT_API_UNKNOWN`. The minting service is the issuer, so
 minting on a service the callee's `allowedM2MClients` does not list is how `M2M_CLIENT_NOT_ALLOWED`
 is produced.
 

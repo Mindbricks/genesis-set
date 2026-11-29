@@ -1,7 +1,7 @@
-# Genesis additions: Blueprint authoring
+# Genesis additions: Blueprint authoring, section 9: The authoring loop and the completeness gate
 
-These notes add to the mind-set procedure `procedures/blueprint-authoring.md` (installed at
-`~/.mind-set/current/procedures/blueprint-authoring.md`). Follow that procedure; at each place below,
+These notes add to the mind-set procedure `procedures/blueprint-authoring/09-loop-and-gate.md` (installed at
+`~/.mind-set/current/procedures/blueprint-authoring/09-loop-and-gate.md`). Follow that procedure; at each place below,
 do what this file says. They hold what is true of the Genesis compiler and the code it
 generates, and the Genesis Compiler API steps.
 

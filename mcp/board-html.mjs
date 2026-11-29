@@ -162,7 +162,12 @@ const SCRIPT = `
       frag.append(card, designSystemCard());
       return frag;
     }
-    if (!f.available) { card.append(el('p', 'muted', 'The design pipeline is not installed. Run "genesis install".')); frag.append(card); return frag; }
+    if (!f.available) {
+      card.append(el('p', 'muted', 'The design pipeline is not installed. Run "genesis install".'));
+      frag.append(card);
+      if (state.designSystem) frag.append(designSystemCard());
+      return frag;
+    }
     if (!f.checksAvailable) card.append(el('p', 'note', 'design-check is unavailable here (mind-set package not found); documents show as written, not checked.'));
     const stages = [];
     for (const d of f.docs) { const last = stages[stages.length - 1]; if (last && last.stage === d.stage) last.docs.push(d); else stages.push({ stage: d.stage, label: d.label, docs: [d] }); }
@@ -208,6 +213,7 @@ const SCRIPT = `
     const wrap = el('div', 'split');
     const list = el('section', 'card list');
     const names = state.flow.available ? state.flow.docs.filter((d) => d.written).map((d) => d.docName).concat(state.flow.other || []) : [];
+    if (!state.flow.available && state.designSystem) names.push('DESIGN_SYSTEM');
     if (!names.length) { list.append(el('p', 'muted', 'No design document yet.')); wrap.append(list); return wrap; }
     const pick = names.includes(arg) ? arg : names[0];
     for (const n of names) { const r = el('div', 'row link doc' + (n === pick ? ' on' : ''), n); r.addEventListener('click', () => { location.hash = '#documents/' + encodeURIComponent(n); }); list.append(r); }

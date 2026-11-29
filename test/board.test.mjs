@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { after, afterEach, describe, test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 
 import { blueprintModules, hideSecrets, isUnder, nameOf, valueAt } from '../mcp/board-blueprint.mjs';
 import { blueprintModule, boardState, designDoc, frontendDoc, frontendState, interviewSummary } from '../mcp/board-data.mjs';
@@ -26,6 +27,8 @@ after(cleanup);
 
 const BIN = path.join(PKG_DIR, 'bin', 'genesis-set.mjs');
 const SERVER = path.join(PKG_DIR, 'mcp', 'server.mjs');
+const MIND_SET_DIR = path.resolve(PKG_DIR, '..', 'mind-set');
+const MIND_SET_BIN = path.join(MIND_SET_DIR, 'bin', 'mind-set.mjs');
 
 const PIPELINE = {
   schemaVersion: 1,
@@ -62,13 +65,14 @@ function fakeMindSet({ noChecks = false } = {}) {
   fs.mkdirSync(path.join(corpus, 'procedures', 'design'), { recursive: true });
   fs.writeFileSync(path.join(corpus, 'procedures', 'design', 'pipeline.json'), JSON.stringify(PIPELINE));
   fs.writeFileSync(path.join(corpus, 'openappl.json'), '{}');
-  const env = { MIND_SET_HOME: home };
+  // The override is always set, so a mind-set installed next to genesis-set (a built tree after
+  // npm install) is never picked up; with noChecks it names a package without the check code.
+  const pkg = tempDir();
+  const env = { MIND_SET_HOME: home, GENESIS_SET_MIND_SET_PACKAGE: pkg };
   if (!noChecks) {
-    const pkg = tempDir();
     fs.mkdirSync(path.join(pkg, 'lib'));
     fs.writeFileSync(path.join(pkg, 'lib', 'design-check.mjs'), STUB_DESIGN_CHECK);
     fs.writeFileSync(path.join(pkg, 'lib', 'validate.mjs'), STUB_VALIDATE);
-    env.GENESIS_SET_MIND_SET_PACKAGE = pkg;
   }
   return env;
 }
@@ -92,6 +96,7 @@ function project(files = {}) {
 
 const ROSTER = '# Microservice definitions\n\n```json\n[{ "name": "orders" }, { "name": "customerProfiles" }]\n```\n';
 const INTERVIEW = '# Interview\n\n## Status\n\nclosed\n\n## Coverage Ledger\n\n| Item | State |\n|---|---|\n| domain | settled |\n| auth | OPEN: social login? |\n';
+const APPLIED_DESIGN_SYSTEM = '<!-- genesis design system: nightowl (Night Owl), applied 2026-11-22 by genesis_applyDesignSystem. -->\n\n# Night Owl \u2014 Style Reference\n';
 
 describe('the board data', () => {
   test('an empty project: the flow from the pipeline, conditional documents, and the first step', async () => {
@@ -153,7 +158,7 @@ describe('the board data', () => {
     const env = envFor(fakeMindSet());
     const none = await boardState({ env, project: project({}) });
     assert.equal(none.designSystem, null);
-    const applied = await boardState({ env, project: project({ 'design/DESIGN_SYSTEM.md': '<!-- genesis design system: nightowl (Night Owl), applied 2026-11-22 by genesis_applyDesignSystem. -->\n\n# Night Owl \u2014 Style Reference\n' }) });
+    const applied = await boardState({ env, project: project({ 'design/DESIGN_SYSTEM.md': APPLIED_DESIGN_SYSTEM }) });
     assert.deepEqual(applied.designSystem, { slug: 'nightowl', name: 'Night Owl', appliedAt: '2026-11-22' });
     assert.ok(applied.flow.other.includes('DESIGN_SYSTEM'), 'it is listed among the documents');
     const byHand = await boardState({ env, project: project({ 'design/DESIGN_SYSTEM.md': '# Our look\n' }) });
@@ -281,6 +286,7 @@ describe('the board blueprint modules', () => {
     assert.equal(at('$').errors, 1);
     assert.equal(at('$.services[0]').errors, 1);
     assert.equal(at('$.services[1]').errors, 0);
+    assert.equal(state.validation.warnings, 0, 'validation is available without the optional secrets module');
     assert.equal(state.validation.problems, undefined, 'the full problem list stays on the server');
     assert.equal(typeof state.blueprint.mtime, 'number');
     const m = await blueprintModule(env, p, '$.services[0]');
@@ -290,6 +296,50 @@ describe('the board blueprint modules', () => {
     assert.equal(ps.hidden, 1);
     assert.doesNotMatch(JSON.stringify(ps), /abc-literal/);
     assert.equal(await blueprintModule(env, p, '$.services[7]'), null);
+  });
+
+  test('the board matches mindset validate on a blueprint with literal credentials', {
+    skip: !fs.existsSync(path.join(MIND_SET_DIR, 'package.json')) && 'requires the monorepo mind-set source',
+  }, async () => {
+    const env = envFor(fakeMindSet({ noChecks: true }));
+    env.GENESIS_SET_MIND_SET_PACKAGE = MIND_SET_DIR;
+    const schemaFile = path.join(env.MIND_SET_HOME, 'current', 'openappl.json');
+    fs.writeFileSync(schemaFile, JSON.stringify({
+      Project: { services: ['Service'], 'legacy-config': 'Settings' },
+      Service: { name: 'String', settings: 'Settings' },
+      Settings: { password: 'String', mode: 'Mode' },
+      Mode: ['demo'],
+    }));
+    const p = project({ 'blueprint.json': JSON.stringify({
+      services: [
+        { settings: { password: 'sample only', mode: 'DEMO' } },
+        { name: 'reports', settings: { password: '$ENV:EXAMPLE_PASSWORD', mode: 'demo' } },
+      ],
+      'legacy-config': { password: 'sample only', mode: 'demo' },
+    }) });
+    const cli = spawnSync(process.execPath, [
+      MIND_SET_BIN, 'validate', path.join(p.root, 'blueprint.json'), '--schema', schemaFile, '--json',
+    ], { encoding: 'utf8' });
+    assert.equal(cli.status, 1, cli.stderr);
+    const [expected] = JSON.parse(cli.stdout).results;
+    assert.deepEqual([expected.errors, expected.warnings], [1, 3]);
+
+    const state = await boardState({ env, project: p });
+    assert.deepEqual([state.validation.errors, state.validation.warnings], [expected.errors, expected.warnings]);
+    assert.deepEqual(state.blueprint.modules.map(({ path, errors, warnings }) => [path, errors, warnings]), [
+      ['$', 1, 3],
+      ['$.services[0]', 1, 2],
+      ['$.services[0].settings', 0, 2],
+      ['$.services[1]', 0, 0],
+      ['$.services[1].settings', 0, 0],
+      ['$["legacy-config"]', 0, 1],
+    ]);
+    const panel = await blueprintModule(env, p, '$.services[0].settings');
+    assert.equal(panel.problemCount, 2);
+    const warning = panel.problems.find(({ text }) => text.includes('secret-literal'));
+    assert.equal(warning.level, 'warning');
+    assert.match(warning.text, /^WARN \$\.services\[0\]\.settings\.password secret-literal /);
+    assert.doesNotMatch(warning.text, /sample only/);
   });
 });
 
@@ -320,8 +370,65 @@ function req(port, { method = 'GET', pathName = '/', headers = {}, body } = {}) 
   });
 }
 
+// Run the served page with the DOM operations these tabs need. Requests go to the board server.
+async function renderBoardTab(port, location) {
+  const page = await req(port);
+  assert.equal(page.status, 200);
+  const script = page.text.match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)[1];
+  const makeNode = (tagName) => ({
+    tagName,
+    children: [],
+    append(...nodes) { this.children.push(...nodes); },
+    addEventListener(name, listener) { this[name] = listener; },
+  });
+  return new Promise((resolve, reject) => {
+    runInNewContext(script, {
+      document: {
+        getElementById: (id) => id === 'main' ? { replaceChildren: resolve } : {
+          set textContent(message) { reject(new Error(message)); },
+        },
+        createElement: makeNode,
+        createDocumentFragment: makeNode,
+        querySelectorAll: () => [],
+      },
+      location,
+      window: { addEventListener() {} },
+      setInterval() {},
+      fetch: async (pathName, { method, headers }) => {
+        const response = await req(port, { pathName, method, headers });
+        return { ...response, ok: response.status === 200 };
+      },
+    });
+  });
+}
+
 describe('the board server', () => {
   afterEach(() => closeBoard());
+
+  test('the Overview links to the applied design system without the pipeline', { timeout: 10000 }, async () => {
+    const p = project({ 'design/DESIGN_SYSTEM.md': APPLIED_DESIGN_SYSTEM });
+    const b = await ensureBoard({ env: envFor(), project: p });
+    const state = (await req(b.port, { pathName: '/api/state' })).json();
+    assert.equal(state.flow.available, false);
+    assert.equal(state.designSkipped, false);
+    const location = { hash: '#overview' };
+    const overview = await renderBoardTab(b.port, location);
+    const card = overview.children.find((section) => section.children[0].textContent === 'Design system');
+    assert.ok(card, 'Overview renders the applied Design system card');
+    const row = card.children[1];
+    assert.equal(row.children[0].textContent, 'Night Owl');
+    row.click();
+    assert.equal(location.hash, '#documents/DESIGN_SYSTEM');
+  });
+
+  test('the Documents tab lists and opens the applied design system without the pipeline', { timeout: 10000 }, async () => {
+    const p = project({ 'design/DESIGN_SYSTEM.md': APPLIED_DESIGN_SYSTEM });
+    const b = await ensureBoard({ env: envFor(), project: p });
+    const documents = await renderBoardTab(b.port, { hash: '#documents/DESIGN_SYSTEM' });
+    const [list, view] = documents.children;
+    assert.deepEqual(list.children.map((row) => row.textContent), ['DESIGN_SYSTEM']);
+    assert.match(view.children[1].innerHTML, /Night Owl.*Style Reference/);
+  });
 
   test('closes after its idle limit without use: the page polls marked idle keep nothing alive, a used page does', async () => {
     const env = envFor(fakeMindSet());

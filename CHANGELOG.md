@@ -3,6 +3,161 @@
 The package follows semantic versioning. Each release names the mind-set range it needs
 (`dependencies["@mindbricks/mind-set"]` in `package.json`).
 
+## 0.11.0 (pre-release)
+
+- **Needs mind-set 0.3.0** (`^0.3.0`): the custom-code page and the generated-code skill link to
+  the section pages of mind-set's authoring procedure (`procedures/blueprint-authoring/08-library-functions.md`),
+  which mind-set 0.3.0 introduces.
+- **A service fragment is checked with its context.** `genesis_validateService` takes `rootPath`
+  (a JSON file; only its `projectSettings` and `authentication` are sent, the whole blueprint will
+  do) next to `fragmentPath`: what the root supplies is judged (roles, auth user properties, the
+  providers and their generated APIs); what a fragment cannot see answers `notChecked` with a
+  reason instead of a false error, except a self-prefixed object miss and an `API.<name>` miss with
+  a suggestion, which stay errors (#9677).
+- **Delta answers.** Both validate tools take `previousBlueprintHash`: the answer lists only the
+  new findings plus `delta { totals, unchanged, resolved }`; the session folds it back into the full
+  set, and a hash it has not answered gives the full answer with `deltaNote` (#9681).
+- **The corpus follows the compiler.** Every validate, build and job answer names `openapplVersion`;
+  when the local mind-set corpus is older, the first answer of a session carries `corpusWarning`,
+  and `mindset doctor` reports it (#9676).
+- **Validation through a rights outage.** During a rights or Redis outage a validate call of the
+  same caller and credential is served from its recent positive access answer (at most
+  `GENESIS_VALIDATE_ACCESS_GRACE_SECONDS`, default 900 s) and says so in `accessCheck`; builds and
+  diagrams still refuse (#9689).
+- **Native run environment in `run-locally.md`.** A native service starts with `TZ=UTC`; the page
+  names the Elasticsearch major the generated services need (9.x), Gotenberg 8 for PDF rendering,
+  an S3-compatible store for native buckets, and says the machine-token mint needs no `FRAMEWORK_URL`.
+- **Smaller generated nodejs services by default.** `genesis_buildService` takes `buildOptions`
+  (`{ stripComments, includeUnitTests }`, default `{ stripComments: true, includeUnitTests: false }`):
+  the comments of `src/**/*.ts` are stripped (tool directives, license headers, `/// <reference>`
+  lines and your library / edge modules stay) and no unit tests ship (neither the generated
+  `src/__tests__/` nor the runtime's own suites; `npm test` now runs with `--passWithNoTests`).
+  `stripComments: false` keeps the comments, `includeUnitTests: true` ships the tests. Nodejs only:
+  another language that names an option answers `GENESIS_BUILD_OPTION_NOT_SUPPORTED`; a malformed
+  option `GENESIS_BAD_BUILD_OPTIONS`. The build and the job echo `buildOptions` (#9631, #9632).
+- **The runtime library is never charged.** The `src/common/` copy of every nodejs service (and
+  `mindbricks-common/` of a rust one) is generated, pushed and delivered, but its lines are left out
+  of `addedLines`, `files`, the file list and `tokens`; the job shows them apart as `runtime`
+  (#9633).
+- **The validate tools answer small.** `genesis_validateService` and `genesis_validateApplication`
+  answer the first 50 errors in full (`errorsTotal`, `errorsOffset` / `errorsLimit`,
+  `nextErrorsOffset`, and `errorCodes` when a page leaves some out), the warnings grouped by code
+  (`warningsByCode`: code, count, first 5 paths, message; `includeWarnings: true` for the list) and
+  `notChecked` grouped by context (`notCheckedByContext`; `includeNotChecked: true` for the list).
+  The `422` of `POST /validate/service` no longer repeats its findings under `error.details`, and
+  every tool answers one line of JSON (#9622).
+- **Builds push to your own repositories.** `genesis_buildService` takes `target`
+  (`{ provider: "github" | "gitlab", namespace, baseBranch? }`). With a target, the build pushes
+  the service to `<codename>-<service>-service` in that account, organization or GitLab group:
+  - on a GitLab group, the repositories go under a `<codename>` subgroup;
+  - a missing repository is created, private and empty;
+  - each changed service gets one commit, straight to the base branch, never forced;
+  - an unchanged service gets no commit and counts 0 lines.
+
+  The manifest rule keeps your files and `service-files/`. The job answers `commitSha` and
+  `repository` (`url`, `branch`, `result`: `pushed`, `unchanged` or `measured`). The account is
+  the one connected in the Genesis portal; Genesis keeps no git token.
+  `GENESIS_GIT_NOT_CONNECTED` / `GENESIS_GIT_RECONNECT_REQUIRED` mean: connect it there, then
+  build again.
+- `dryRun` now defaults to `false` with a target and `true` without one. `dryRun: true` with a
+  target measures against your repository and writes nothing. A build with neither answers
+  `GENESIS_TARGET_REQUIRED` (it replaces `GENESIS_DRY_RUN_REQUIRED`).
+- Pull-request mode (`push: "pr"`) is still not available (`GENESIS_OPTION_NOT_AVAILABLE`).
+- The Compiler API page, the compile-results page, the deploy page and the
+  compiler-api / deploy / run-and-test skills describe the push.
+- **Plan, credit and the overdraft rule are live on the API.** Validation, builds and diagrams
+  need a Genesis plan with API access (`402 GENESIS_ACCESS_REQUIRED`). A dry run (with or
+  without a target) needs access only, never credit. A build that pushes needs credit left
+  (`402 GENESIS_INSUFFICIENT_CREDIT`, with `balance`, `creditLimit` and `usedCredits`) and is
+  checked again before each further service: the service that started finishes, the rest end
+  with the new job status `skipped` and the build ends `partial` with the reason. A plan
+  check Genesis cannot make starts nothing (`503 GENESIS_RIGHTS_UNAVAILABLE`); a sign-in token that
+  expires mid-build answers `GENESIS_AUTH_EXPIRED`, so the guide recommends the API key for builds.
+- **1 credit = 1000 added lines.** `tokens` on a job is now its credit (added lines / 1000, 4
+  decimals), no longer its added lines. Only a pushed service is charged, so dry runs stay free.
+  The guide (sections 3, 4.4, 4.5, 6, 8, 10), compile-results, the compiler-api skill, the README
+  and the tool descriptions say so.
+- The board shows the applied design system on Overview and opens it in Documents even when
+  the mind-set design pipeline is unavailable.
+- The board's Blueprint tab includes the secret warnings from `mindset validate` in its
+  overall and per-module counts and shows them in the relevant module panels.
+- **`genesis_getServiceBuild` answers small by default.** A job no longer carries its file list
+  (up to 2000 paths, more than 100k characters for a large service) unless you ask: it answers
+  `fileSummary` (`count`, `truncated`, `addedLines`, `deletedLines`, and `topDirs`, the 10
+  folders with the most changed files). `includeFiles: true` pages the list (`filesPrefix`,
+  `filesOffset`, `filesLimit`, default 200, at most 2000; the answer has `filesTotal` and
+  `nextOffset`). A succeeded job keeps the last 10 log lines unless `includeLog: true`; a failed
+  job keeps its whole log tail. The API answer itself is unchanged. The compiler-api page (4.5),
+  compile-results and the compiler-api skill say so.
+- **`genesis_validateApplication` answers the warnings of a valid blueprint.** A `200` now carries
+  `warnings` (`path`, `code`, `message`; `[]` when there are none) from the same check, as
+  `genesis_validateService` does; the `422` is unchanged.
+- **A build archive is complete or it is not kept.** Genesis could keep a service archive cut
+  short (its gzip ending early), so `genesis_deliverService` answered `GENESIS_ARCHIVE_INVALID`
+  (`Z_BUF_ERROR`) for a succeeded job. Genesis now checks each archive before keeping it, and
+  `genesis_deliverService` says that a cut archive needs a new build: downloading it again gives
+  the same bytes. An archive kept before the fix needs a rebuild of that service.
+- **Self-hosted services trust each other without the platform.** An API-mode build sets
+  `PROJECT_ID` in every slot file (the blueprint id, else the codename), and each nodejs service
+  publishes its own JWKS; peers verify each other through their own `SERVICE_<NAME>_URL` addresses,
+  or a pinned `SERVICE_<NAME>_PUBLIC_KEY_PEM`. The deploy and run-locally pages say so (#9592).
+- **Testing on the default local stack.** `simulate-capture` (Path B) answers on blank provider keys,
+  where the provider runs the mock; live keys and production still answer 404. A `$ENV:NAME`
+  `superAdminIdentifier` reaches the env as the reference (an unset NAME falls back to the default).
+  The test transport lists and runs `services[].cronJobs` (census `kind`; a skipped run answers
+  `ran: false` with `outcome.reason`; new codes `TEST_TRANSPORT_CRON_AMBIGUOUS` and
+  `TEST_TRANSPORT_CRON_INPUT_UNSUPPORTED`). testing.md sections 5-7 (#9593, #9595, #9596).
+- **Compiler.** A list API's declared `requestParameter` or bare `selectBy` name no longer doubles as
+  the auto filter of the same-named property (new warnings `LIST_PARAM_NOT_A_FILTER`,
+  `LIST_SELECTBY_MAPPED_TERM_INERT`) (#9594). Designer-authored role-gated auth APIs are MCP tools,
+  and so are the auth user-management built-ins on nodejs; an agent calls them only with the
+  caller's own session (#9590).
+- **New patterns (OpenAPPL 1.104.0, nodejs).** `authentication.builtInApiChecks` attaches validation
+  checks to the built-in auth APIs (#9587); `basicSettings.requirementCheck` makes a property
+  required by a condition on every write path (#9588); `chatSettings.confidential` keeps an
+  agent's conversations readable by their owner only, and agent run and session content is no
+  longer indexed in Elasticsearch for any agent (#9589).
+- **OpenAPPL 1.105.0 (nodejs).** `userSettings.systemManagedUserProperties` keeps a custom user property
+  off every built-in create door and makes `updateUser` / `updateProfile` refuse it with 400 (#9623).
+  `ValidationAction.errorMessageScript` computes the refusal message and `FetchObjectAction.notFoundMessage`
+  sets the required-fetch 404 message (#9628). `basicSettings.sortByEnumOrder` sorts an Enum by its
+  declaration order on SQL stores (#9627). `kafkaSettings.notFoundRedeliverSeconds` redelivers an event
+  whose target row is not written yet, bounded by a window, then dead-letters (#9624; pitfalls section 13).
+- **Lists.** An unpaged list answers in its own order, and `topPick` takes the first rows of that order
+  (#9626). New validation codes `ENUM_ORDER_ON_NON_ENUM`, `ENUM_ORDER_UNSUPPORTED_STORE` and
+  `LIST_AUTO_FILTER_UNDER_SCOPE_CLAUSE` (an auto filter is ANDed with your own scope clause, #9629).
+- **Payments.** A new payment attempt cancels or records the provider intent the old one left behind, and a
+  late capture of it reaches the review and refund path; testing.md Path B can simulate such a stray capture
+  (`{ paymentId }`, retired attempts only) (#9625). A late invoice lifecycle event no longer fires a hook on an
+  invoice that has moved on; custom-code.md shows the guarded write with `invoice.issuedAt` and `firedAt`
+  (#9630).
+- **Self-hosted builds.** The test-transport machine-token mint asks the peer's own JWKS for `mbLanguage`
+  (testing.md, deploy.md, run-locally.md) (#9612).
+- **Runtime package (preparation).** The Compiler API knows the build option `runtimePackage`; it answers
+  400 `GENESIS_BUILD_OPTION_NOT_SUPPORTED` until the runtime package `@mindbricks/genesis-common` is
+  published. A generated nodejs service now carries its AI providers manifest as `src/ai-providers-manifest.ts`,
+  outside the runtime `src/common/` (#9633).
+- **OpenAPPL 1.106.0 (nodejs).** `relationSettings.dbForeignKey` adds a NOT VALID same-service foreign key at boot,
+  and relations get associations without database constraints (#9642); `userSettings.loginThrottle` configures or
+  switches off the login throttle (#9638).
+- **Login.** Password login is throttled by default per account and per account+IP (429 with Retry-After); a
+  non-string identifier answers 400 `INVALID_PARAMETER_TYPE` (#9638). Inter-service GET/HEAD calls retry on
+  transport errors and 502/503/504 inside one deadline (#9644).
+- **Generated images and compose.** No keystore in an image: `MB_SECRETS_FILE` or env at run time, a generated
+  `.dockerignore` (#9637); non-root uid 1000, a `/health` HEALTHCHECK, no unit tests in `dist/` (#9646); no npm cache
+  layer (#9647). The compose stack caps every container's memory and mounts the dev keystore read-only; deploy.md and
+  run-locally.md say so (#9648).
+- **HTTP.** With CORS control off a service trusts its own origins only (`FRONTEND_URL`, `ALLOWED_ORIGINS`; the test
+  slot answers other origins without credentials) (#9639); listener timeouts 65 s / 66 s / 300 s (#9645); no
+  X-Powered-By, `/mscript-sample` on dev and test only (#9650).
+- **Data and events.** Dropped db-change events are redelivered from the action outbox (#9635); the onDelete cascade
+  runs in one SQL transaction (#9636); a re-sent Kafka event with the same envelope id runs once (`sys_consumed_event`,
+  #9640); the boot schema step runs under a cross-replica lock (`SCHEMA_LOCK_WAIT_MS`, #9643).
+- **MCP bridge.** Redis-shared rate limits (`REDIS_URL`, fail-open) and a Biome config (#9641, #9649).
+- **Runtime package (default).** Supersedes the preparation line above: nodejs builds take
+  `@mindbricks/genesis-common` by default in API and managed mode when the exact version is published; jobs answer
+  `runtimeMode`; `buildOptions.runtimePackage: false` or `GENESIS_RUNTIME_PACKAGE=off` copies the runtime (#9633).
+
 ## 0.10.2 (pre-release)
 
 - **No admin console in a Genesis build.** The generated services no longer carry the `/admin`

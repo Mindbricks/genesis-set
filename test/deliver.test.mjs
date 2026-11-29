@@ -90,6 +90,10 @@ describe('the tar reader', () => {
     t[0] ^= 1;
     assert.throws(() => readTar(t), /checksum/);
     assert.throws(() => readTarGz(Buffer.from('not gzip')), /not a readable gzip/);
+    // #9591: a gzip without its last block / trailer is a server-side cut: build again.
+    const whole = zlib.gzipSync(tar([{ path: 'a', data: 'x'.repeat(4000) }]));
+    assert.throws(() => readTarGz(whole.subarray(0, whole.length - 8)), (e) => e instanceof ArchiveError && /cut short/.test(e.message) && /build the service again/.test(e.message));
+    assert.equal(readTarGz(whole).entries[0].path, 'a');
     assert.throws(() => readTar(tar([{ path: 'big', data: 'x'.repeat(100) }]), { maxBytes: 10 }), /more than 10 bytes/);
   });
 });

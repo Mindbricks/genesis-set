@@ -33,6 +33,191 @@ import { missingKeyMessage } from './config.mjs';
 import { KEY_TOOLS, isKeyTool, runKeyTool } from './key-tools.mjs';
 import { findProject } from './project.mjs';
 import { DIAGRAMS_FILE } from './board-diagrams.mjs';
+import { corpusWarningFor, keepFindings, keptFindings, sessionOf } from './session.mjs';
+
+/** genesis_getServiceBuild (#9598): the file-list page and the log lines a succeeded job keeps by default. */
+const FILES_LIMIT_DEFAULT = 200;
+const FILES_LIMIT_MAX = 2000;
+const TOP_DIRS = 10;
+const SUCCEEDED_LOG_LINES = 10;
+
+/** The folder a path counts under in topDirs: its first two folders, its first, or "." (the repo root). */
+function topDirOf(p) {
+  const parts = String(p).split('/');
+  if (parts.length >= 3) return `${parts[0]}/${parts[1]}/`;
+  if (parts.length === 2) return `${parts[0]}/`;
+  return '.';
+}
+
+const lines = (n) => (typeof n === 'number' && Number.isFinite(n) ? n : 0);
+
+/**
+ * The job as genesis_getServiceBuild answers it (#9598). The server answer is
+ * unchanged; this view keeps an agent's context small: `fileList` becomes
+ * `fileSummary` unless the caller asks for a page of it, and a succeeded job
+ * keeps the last lines of its log unless the caller asks for all of it.
+ */
+export function serviceBuildView(job, args = {}) {
+  if (!job || typeof job !== 'object' || Array.isArray(job)) return job;
+  const { fileList, fileListTruncated, ...rest } = job;
+  const out = { ...rest };
+  const list = Array.isArray(fileList) ? fileList.filter((f) => f && typeof f.path === 'string') : null;
+  if (list) {
+    const dirs = new Map();
+    let added = 0;
+    let deleted = 0;
+    for (const f of list) {
+      added += lines(f.addedLines);
+      deleted += lines(f.deletedLines);
+      const key = topDirOf(f.path);
+      const d = dirs.get(key) ?? { dir: key, files: 0, addedLines: 0, deletedLines: 0 };
+      d.files += 1;
+      d.addedLines += lines(f.addedLines);
+      d.deletedLines += lines(f.deletedLines);
+      dirs.set(key, d);
+    }
+    const topDirs = [...dirs.values()]
+      .sort((a, b) => b.files - a.files || (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0))
+      .slice(0, TOP_DIRS);
+    out.fileSummary = { count: list.length, truncated: fileListTruncated === true, addedLines: added, deletedLines: deleted, topDirs };
+    const wantFiles =
+      args.includeFiles === true ||
+      (args.includeFiles !== false && (args.filesPrefix !== undefined || args.filesOffset !== undefined || args.filesLimit !== undefined));
+    if (wantFiles) {
+      const matching = args.filesPrefix ? list.filter((f) => f.path.startsWith(args.filesPrefix)) : list;
+      const offset = args.filesOffset ?? 0;
+      const page = matching.slice(offset, offset + (args.filesLimit ?? FILES_LIMIT_DEFAULT));
+      out.fileList = page;
+      out.filesTotal = matching.length;
+      out.filesOffset = offset;
+      out.nextOffset = offset + page.length < matching.length ? offset + page.length : null;
+    }
+  } else if (fileList === null) {
+    out.fileSummary = null;
+  }
+  if (rest.status === 'succeeded' && Array.isArray(rest.logTail) && args.includeLog !== true && rest.logTail.length > SUCCEEDED_LOG_LINES) {
+    out.logTail = rest.logTail.slice(-SUCCEEDED_LOG_LINES);
+    out.logLinesOmitted = rest.logTail.length - SUCCEEDED_LOG_LINES;
+  }
+  return out;
+}
+
+const ERRORS_LIMIT_DEFAULT = 50;
+const ERRORS_LIMIT_MAX = 1000;
+const WARNING_PATHS = 5;
+const NOT_CHECKED_REFERENCES = 20;
+
+/** Counts of a list by one key, in first-seen order (the order the validator reported them). */
+function groupBy(list, keyOf) {
+  const groups = new Map();
+  for (const item of list) {
+    const key = keyOf(item);
+    const g = groups.get(key);
+    if (g) g.push(item);
+    else groups.set(key, [item]);
+  }
+  return groups;
+}
+
+const findingsOf = (v) => (Array.isArray(v) ? v.filter((f) => f && typeof f === 'object') : null);
+
+/**
+ * The answer of genesis_validateApplication / genesis_validateService as the
+ * tool gives it (#9622). The API answer itself is unchanged; this view keeps
+ * an agent's context small, and never hides a finding's kind:
+ *
+ *   - errors: in full, the first 50 (`errorsOffset` / `errorsLimit` page them),
+ *     with `errorsTotal`, `nextErrorsOffset` and, when a page leaves some out,
+ *     `errorCodes` ({ code, count } of every error);
+ *   - warnings: grouped by code ({ code, count, paths: the first 5, message: the
+ *     first }) under `warningsByCode`, with `warningsTotal`; `includeWarnings`
+ *     answers the whole list as `warnings`;
+ *   - notChecked (a fragment check): grouped by context ({ context, count,
+ *     references: the distinct references, at most 20, referencesTotal })
+ *     under `notCheckedByContext`, with `notCheckedTotal`; `includeNotChecked`
+ *     answers the whole list.
+ *
+ * A 422 of POST /validate carries its findings in `error.details`; the view
+ * lifts them to the top level and leaves `error` with its code and message.
+ *
+ * #9681: a delta answer (the call named `previousBlueprintHash`) holds only
+ * the NEW findings in these lists; its `delta` block (totals, unchanged
+ * counts, resolved findings) is passed through, the resolved findings as
+ * { code, path } only.
+ */
+export function validationView(body, args = {}) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
+  const out = { ...body };
+  const details = body.error && typeof body.error === 'object' ? body.error.details : undefined;
+  const fromDetails = details && typeof details === 'object' && !Array.isArray(details) ? details : {};
+  const errors = findingsOf(body.errors) ?? findingsOf(fromDetails.errors);
+  const warnings = findingsOf(body.warnings) ?? findingsOf(fromDetails.warnings);
+  if (body.error && typeof body.error === 'object' && (fromDetails.errors !== undefined || fromDetails.warnings !== undefined)) {
+    const { errors: _e, warnings: _w, ...restDetails } = fromDetails;
+    const { details: _d, ...error } = body.error;
+    out.error = Object.keys(restDetails).length ? { ...error, details: restDetails } : error;
+  }
+
+  if (errors) {
+    const offset = args.errorsOffset ?? 0;
+    const limit = args.errorsLimit ?? ERRORS_LIMIT_DEFAULT;
+    const page = errors.slice(offset, offset + limit);
+    out.errorsTotal = errors.length;
+    out.errors = page;
+    if (offset > 0) out.errorsOffset = offset;
+    out.nextErrorsOffset = offset + page.length < errors.length ? offset + page.length : null;
+    if (page.length < errors.length) {
+      out.errorCodes = [...groupBy(errors, (f) => f.code ?? 'UNSPECIFIED')].map(([code, list]) => ({ code, count: list.length }));
+    }
+  }
+
+  if (warnings) {
+    out.warningsTotal = warnings.length;
+    if (args.includeWarnings === true) {
+      out.warnings = warnings;
+    } else {
+      delete out.warnings;
+      out.warningsByCode = [...groupBy(warnings, (f) => f.code ?? 'UNSPECIFIED')].map(([code, list]) => ({
+        code,
+        count: list.length,
+        paths: list.slice(0, WARNING_PATHS).map((f) => f.path),
+        message: list[0].message,
+      }));
+    }
+  }
+
+  if (body.delta && typeof body.delta === 'object') {
+    const r = body.delta.resolved ?? {};
+    const brief = (list) => (Array.isArray(list) ? list.map((f) => ({ code: f.reason ?? f.code ?? null, path: f.path })) : []);
+    out.delta = { ...body.delta, resolved: { errors: brief(r.errors), warnings: brief(r.warnings), notChecked: brief(r.notChecked) } };
+  }
+
+  const notChecked = findingsOf(body.notChecked);
+  if (notChecked) {
+    out.notCheckedTotal = notChecked.length;
+    if (args.includeNotChecked !== true) {
+      delete out.notChecked;
+      out.notCheckedByContext = [...groupBy(notChecked, (f) => f.context ?? 'unknown')].map(([context, list]) => {
+        const refs = [...new Set(list.map((f) => f.reference).filter((r) => typeof r === 'string' && r))];
+        return {
+          context,
+          count: list.length,
+          references: refs.slice(0, NOT_CHECKED_REFERENCES),
+          referencesTotal: refs.length,
+          reasons: [...new Set(list.map((f) => f.reason).filter(Boolean))],
+        };
+      });
+    }
+  }
+  return out;
+}
+
+function checkErrorsPage(args) {
+  if (args.errorsOffset !== undefined && args.errorsOffset < 0) throw new ArgumentError('"errorsOffset" must be 0 or more');
+  if (args.errorsLimit !== undefined && (args.errorsLimit < 1 || args.errorsLimit > ERRORS_LIMIT_MAX)) {
+    throw new ArgumentError(`"errorsLimit" must be between 1 and ${ERRORS_LIMIT_MAX}`);
+  }
+}
 
 /** The file the chosen design system is written to, and the marker line it starts with. */
 export const DESIGN_SYSTEM_FILE = path.join('design', 'DESIGN_SYSTEM.md');
@@ -61,6 +246,15 @@ const LANGUAGE = {
   description: 'Build language (default nodejs). The API answers GENESIS_LANGUAGE_NOT_ALLOWED for a language it has not enabled.',
 };
 const SERVICE_NAME = { type: 'string', description: 'The service name as the blueprint writes it (serviceSettings.serviceBasics.name).' };
+const PREVIOUS_HASH = {
+  type: 'string',
+  description:
+    'The blueprintHash of an earlier answer of this tool (same service) in this session: the answer then lists only the NEW findings, ' +
+    'with delta { previousBlueprintHash, totals, unchanged: counts, resolved: { errors, warnings, notChecked } as { code, path } }. ' +
+    'A hash this session has not answered gives the full answer and deltaNote.',
+};
+const DELTA_DOC =
+  ' Pass the blueprintHash of your last answer as previousBlueprintHash to get only what changed since then (delta: new findings in the lists, resolved ones and the unchanged counts in delta).';
 
 const API_TOOLS = [
   {
@@ -68,7 +262,9 @@ const API_TOOLS = [
     title: 'Validate a blueprint with Genesis',
     description:
       'Validate a whole OpenAPPL blueprint with the Genesis compiler (POST /validate). Free and rate limited. ' +
-      'Answers valid: true with the codename and the services Genesis would build, or a 422 GENESIS_BLUEPRINT_INVALID with errors and warnings. ' +
+      'Answers valid: true with the codename and the services Genesis would build, or a 422 GENESIS_BLUEPRINT_INVALID with the errors. ' +
+      'The answer is compact: errors in full up to 50 (errorsTotal; errorsOffset / errorsLimit page them, nextErrorsOffset; errorCodes counts every code when a page leaves some out), warnings grouped by code as warningsByCode { code, count, paths: the first 5, message } with warningsTotal (includeWarnings: true answers every warning)' + '. ' +
+      'openapplVersion names the OpenAPPL version the compiler runs.' + DELTA_DOC + ' ' +
       'Give exactly one of blueprintPath or repo.',
     inputSchema: {
       type: 'object',
@@ -77,6 +273,10 @@ const API_TOOLS = [
         repo: REPO_SOURCE,
         language: LANGUAGE,
         services: { type: 'array', items: { type: 'string' }, description: 'Only check that these services exist and can be built (default: all).' },
+        errorsOffset: { type: 'integer', minimum: 0, description: 'First error of the page (default 0); pass nextErrorsOffset back for the next page.' },
+        errorsLimit: { type: 'integer', minimum: 1, maximum: ERRORS_LIMIT_MAX, description: `Errors per page (default ${ERRORS_LIMIT_DEFAULT}, at most ${ERRORS_LIMIT_MAX}).` },
+        includeWarnings: { type: 'boolean', description: 'Answer every warning (warnings) instead of warningsByCode.' },
+        previousBlueprintHash: PREVIOUS_HASH,
       },
       additionalProperties: false,
     },
@@ -87,15 +287,30 @@ const API_TOOLS = [
     title: 'Validate one service with Genesis',
     description:
       'Validate ONE service (POST /validate/service), from the whole blueprint (blueprintPath or repo) or from that service\'s JSON alone (fragmentPath: one entry of the blueprint\'s services list). ' +
-      'A fragment check reports references it cannot see (other services, roles, providers) under notChecked, never as errors. Same rate limit as genesis_validateApplication. Give exactly one of blueprintPath, fragmentPath or repo.',
+      'A fragment check reports references it cannot see (other services, roles, user properties, providers) under notChecked, never as errors; with rootPath (a JSON file with the blueprint\'s projectSettings and authentication, the whole blueprint will do) the fragment is judged inside that root, so roles, user properties and providers are checked and a wrong one is an error. Same rate limit as genesis_validateApplication. ' +
+      'The answer is compact: errors in full up to 50 (errorsTotal; errorsOffset / errorsLimit page them, nextErrorsOffset; errorCodes counts every code when a page leaves some out), warnings grouped by code as warningsByCode { code, count, paths: the first 5, message } with warningsTotal (includeWarnings: true answers every warning)' + ', ' +
+      'and notChecked grouped by context as notCheckedByContext { context, count, references: at most 20, referencesTotal, reasons } with notCheckedTotal (includeNotChecked: true answers every entry). ' +
+      'openapplVersion names the OpenAPPL version the compiler runs.' + DELTA_DOC + ' ' +
+      'Give exactly one of blueprintPath, fragmentPath or repo.',
     inputSchema: {
       type: 'object',
       properties: {
         serviceName: SERVICE_NAME,
         blueprintPath: BLUEPRINT_PATH,
         fragmentPath: { type: 'string', description: 'Path of a JSON file holding one service (one services[] entry). Read locally and sent inline.' },
+        rootPath: {
+          type: 'string',
+          description:
+            'With fragmentPath only: a JSON file holding the blueprint\'s projectSettings and / or authentication (the whole blueprint file will do; only those two members are sent, as blueprint.root). ' +
+            'Roles, user properties and providers are then judged; other services stay under notChecked.',
+        },
         repo: REPO_SOURCE,
         language: LANGUAGE,
+        errorsOffset: { type: 'integer', minimum: 0, description: 'First error of the page (default 0); pass nextErrorsOffset back for the next page.' },
+        errorsLimit: { type: 'integer', minimum: 1, maximum: ERRORS_LIMIT_MAX, description: `Errors per page (default ${ERRORS_LIMIT_DEFAULT}, at most ${ERRORS_LIMIT_MAX}).` },
+        includeWarnings: { type: 'boolean', description: 'Answer every warning (warnings) instead of warningsByCode.' },
+        includeNotChecked: { type: 'boolean', description: 'Answer every notChecked entry instead of notCheckedByContext.' },
+        previousBlueprintHash: PREVIOUS_HASH,
       },
       required: ['serviceName'],
       additionalProperties: false,
@@ -107,7 +322,8 @@ const API_TOOLS = [
     title: 'Compile one service with Genesis',
     description:
       'Start compiling ONE service of the blueprint (POST /builds with that service). Asynchronous: answers the build and its jobId; follow it with genesis_getServiceBuild. ' +
-      'Every build is a dry run for now (the code is generated and measured, nothing is pushed). The added lines of a build are what it is charged once charging opens. ' +
+      'With target ({ provider: "github" | "gitlab", namespace, baseBranch? }) the build pushes the service to <codename>-<service>-service in the user\'s own account, organization or GitLab group (connected in the Genesis portal; GENESIS_GIT_NOT_CONNECTED / GENESIS_GIT_RECONNECT_REQUIRED: the user connects there, then builds again), creating the repository when missing, one commit straight to the base branch. ' +
+      'Without a target the build is a dry run (generated and measured, nothing pushed); dryRun: true with a target measures against the repository and writes nothing. Confirm the target with the user before the first push. A pushed service is charged 1 credit per 1000 added lines; a dry run is never charged. A 402 (GENESIS_ACCESS_REQUIRED, GENESIS_INSUFFICIENT_CREDIT) is the account plan: the user chooses a plan or tops up on the Genesis portal. ' +
       'The tool sends a fresh Idempotency-Key and returns it: to retry the SAME build after a lost answer, pass that key back. Give exactly one of blueprintPath or repo.',
     inputSchema: {
       type: 'object',
@@ -122,7 +338,30 @@ const API_TOOLS = [
             'Deploy artifacts to emit into the service (deploy/<target>/): "docker-compose", "railway", "fly", "render" (the API answers GENESIS_UNKNOWN_DEPLOY_TARGET with the allowed list). Genesis never deploys.',
         },
         language: LANGUAGE,
-        dryRun: { type: 'boolean', description: 'Default true, the only mode the API accepts for now.' },
+        target: {
+          type: 'object',
+          description: 'Where to push: the user\'s GitHub / GitLab namespace. Omit for a dry run.',
+          properties: {
+            provider: { type: 'string', enum: ['github', 'gitlab'] },
+            namespace: { type: 'string', description: 'The account, organization or GitLab group path (e.g. "acme/platform").' },
+            baseBranch: { type: 'string', description: 'The branch to push to (default: the repository default branch, main for a new one).' },
+          },
+          required: ['provider', 'namespace'],
+          additionalProperties: false,
+        },
+        dryRun: { type: 'boolean', description: 'Default: true without a target, false with one. true with a target measures against the repository and writes nothing.' },
+        buildOptions: {
+          type: 'object',
+          description:
+            'What the generated nodejs code carries. Default { stripComments: true, includeUnitTests: false, runtimePackage: true }: comments are stripped from src/**/*.ts (tool directives such as @ts-expect-error, biome-ignore, eslint-disable and license headers stay), no unit tests are shipped (npm test passes with none) and the runtime is the npm package @mindbricks/genesis-common at one exact version instead of a src/common/ copy (a build that cannot pin a published version copies it; the job says why in runtimeMode). ' +
+            'Pass stripComments: false to keep the comments, includeUnitTests: true to ship the generated tests and the runtime\'s own suites, runtimePackage: false to copy the runtime into src/common/. Nodejs builds only: another language answers GENESIS_BUILD_OPTION_NOT_SUPPORTED.',
+          properties: {
+            stripComments: { type: 'boolean', description: 'Strip comments from src/**/*.ts (default true).' },
+            includeUnitTests: { type: 'boolean', description: 'Ship the generated unit tests and the runtime suites (default false).' },
+            runtimePackage: { type: 'boolean', description: 'Depend on the runtime as the npm package (default true); false copies it into src/common/.' },
+          },
+          additionalProperties: false,
+        },
         idempotencyKey: { type: 'string', description: 'Reuse the key a previous call returned to retry that same build; omit for a new build.' },
       },
       required: ['serviceName'],
@@ -154,11 +393,20 @@ const API_TOOLS = [
     name: 'genesis_getServiceBuild',
     title: 'Read one service build',
     description:
-      'One service build job (GET /jobs/:jobId): status, times, added / deleted lines, files and the file list, tokens, deploy artifacts, the error and the tail of the build log. ' +
-      'Poll with a growing interval (5 s, 10 s, then 30 s) until the status is succeeded, failed or cancelled.',
+      'One service build job (GET /jobs/:jobId): status, times, added / deleted lines, files, tokens (the job credit: added lines / 1000), deploy artifacts, the archive, the error and the tail of the build log. ' +
+      'Compact by default: instead of the file list (up to 2000 paths) it answers fileSummary { count, truncated, addedLines, deletedLines, topDirs: the 10 folders with the most files }, and a succeeded job keeps the last 10 log lines (a failed job keeps its whole log tail). ' +
+      'includeFiles: true answers a page of the list (filesPrefix narrows it to paths under a folder, filesOffset / filesLimit page it, default 200, at most 2000) with filesTotal and nextOffset; includeLog: true keeps the whole log tail. ' +
+      'Poll with a growing interval (5 s, 10 s, then 30 s) until the status is succeeded, failed, cancelled or skipped; poll with the compact default.',
     inputSchema: {
       type: 'object',
-      properties: { jobId: { type: 'string', description: 'The jobId genesis_buildService or genesis_getBuilds gave.' } },
+      properties: {
+        jobId: { type: 'string', description: 'The jobId genesis_buildService or genesis_getBuilds gave.' },
+        includeFiles: { type: 'boolean', description: 'Answer a page of the file list (fileList, filesTotal, nextOffset). Implied by filesPrefix, filesOffset or filesLimit.' },
+        filesPrefix: { type: 'string', description: 'Only paths that start with this (e.g. "src/controllers/").' },
+        filesOffset: { type: 'integer', minimum: 0, description: 'First entry of the page (default 0); pass nextOffset back for the next page.' },
+        filesLimit: { type: 'integer', minimum: 1, maximum: FILES_LIMIT_MAX, description: `Entries per page (default ${FILES_LIMIT_DEFAULT}, at most ${FILES_LIMIT_MAX}).` },
+        includeLog: { type: 'boolean', description: 'Keep the whole log tail of a succeeded job (default: its last 10 lines).' },
+      },
       required: ['jobId'],
       additionalProperties: false,
     },
@@ -279,35 +527,83 @@ function blueprintSource(args, settings, sources) {
   return which === 'fragmentPath' ? { fragment: value } : { inline: value };
 }
 
+const BUILD_OPTION_NAMES = ['stripComments', 'includeUnitTests', 'runtimePackage'];
+
+/** #9631 / #9632 / #9633: buildOptions names known options with true / false values, nothing else. */
+function checkBuildOptions(options) {
+  const unknown = Object.keys(options).filter((k) => !BUILD_OPTION_NAMES.includes(k));
+  if (unknown.length) throw new ArgumentError(`unknown build option(s): ${unknown.join(', ')}; allowed: ${BUILD_OPTION_NAMES.join(', ')}`);
+  for (const [k, v] of Object.entries(options)) {
+    if (typeof v !== 'boolean') throw new ArgumentError(`"buildOptions.${k}" must be true or false`);
+  }
+}
+
 function withDefined(obj) {
   return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined));
 }
 
+/** #9677: the root members a fragment check sends (the API refuses any other). */
+const ROOT_MEMBERS = ['projectSettings', 'authentication'];
+
+function fragmentRoot(args, settings) {
+  if (args.rootPath === undefined) return undefined;
+  if (args.fragmentPath === undefined) throw new ArgumentError('"rootPath" goes with fragmentPath only: a whole blueprint carries its own root');
+  const value = readLocalJson(args.rootPath, { maxBytes: settings.maxBlueprintBytes, kind: 'root', cwd: settings.cwd });
+  const root = Object.fromEntries(ROOT_MEMBERS.filter((m) => value[m] !== undefined).map((m) => [m, value[m]]));
+  if (Object.keys(root).length === 0) throw new ArgumentError(`"rootPath" holds neither ${ROOT_MEMBERS.join(' nor ')}`);
+  return root;
+}
+
+/**
+ * #9681: a validate call with its delta. The kept findings of the named
+ * answer go as `previous`; the full findings of this answer are kept for the
+ * next call. Returns the tool's answer (the compact view).
+ */
+async function validateCall(tool, route, args, settings, signal, body) {
+  const session = sessionOf(settings);
+  const kept = args.previousBlueprintHash ? keptFindings(session, tool, args.serviceName, args.previousBlueprintHash) : null;
+  const previous = kept ? { blueprintHash: args.previousBlueprintHash, ...kept } : undefined;
+  const res = await callGenesis(settings, route, { method: 'POST', body: withDefined({ ...body, previous }), signal });
+  if (res.body && typeof res.body === 'object') keepFindings(session, tool, args.serviceName, res.body, kept);
+  const view = validationView(res.body, args);
+  if (args.previousBlueprintHash && !kept && view && typeof view === 'object') {
+    view.deltaNote = `This session has no answer of ${tool} with blueprintHash ${args.previousBlueprintHash}${args.serviceName ? ` for ${args.serviceName}` : ''}: this is the full answer. Pass its blueprintHash next time.`;
+  }
+  return { ...res, body: view };
+}
+
 const HANDLERS = {
   async genesis_validateApplication(args, settings, signal) {
+    checkErrorsPage(args);
     const body = withDefined({
       blueprint: blueprintSource(args, settings, ['blueprintPath', 'repo']),
       language: args.language,
       services: args.services,
     });
-    return callGenesis(settings, '/validate', { method: 'POST', body, signal });
+    return validateCall('genesis_validateApplication', '/validate', args, settings, signal, body);
   },
   async genesis_validateService(args, settings, signal) {
+    checkErrorsPage(args);
+    const root = fragmentRoot(args, settings);
+    const source = blueprintSource(args, settings, ['blueprintPath', 'fragmentPath', 'repo']);
     const body = withDefined({
       serviceName: args.serviceName,
-      blueprint: blueprintSource(args, settings, ['blueprintPath', 'fragmentPath', 'repo']),
+      blueprint: root ? { ...source, root } : source,
       language: args.language,
     });
-    return callGenesis(settings, '/validate/service', { method: 'POST', body, signal });
+    return validateCall('genesis_validateService', '/validate/service', args, settings, signal, body);
   },
   async genesis_buildService(args, settings, signal) {
+    if (args.buildOptions !== undefined) checkBuildOptions(args.buildOptions);
     const idempotencyKey = args.idempotencyKey ?? randomUUID();
     const body = withDefined({
       blueprint: blueprintSource(args, settings, ['blueprintPath', 'repo']),
       services: [args.serviceName],
       language: args.language,
       deployTargets: args.deployTargets,
-      dryRun: args.dryRun ?? true,
+      target: args.target,
+      dryRun: args.dryRun ?? !args.target,
+      buildOptions: args.buildOptions,
     });
     const res = await callGenesis(settings, '/builds', {
       method: 'POST',
@@ -321,7 +617,13 @@ const HANDLERS = {
     return callGenesis(settings, '/builds', { query: args, signal });
   },
   async genesis_getServiceBuild(args, settings, signal) {
-    return callGenesis(settings, `/jobs/${encodeURIComponent(args.jobId)}`, { signal });
+    if (args.filesOffset !== undefined && args.filesOffset < 0) throw new ArgumentError('"filesOffset" must be 0 or more');
+    if (args.filesLimit !== undefined && (args.filesLimit < 1 || args.filesLimit > FILES_LIMIT_MAX)) {
+      throw new ArgumentError(`"filesLimit" must be between 1 and ${FILES_LIMIT_MAX}`);
+    }
+    const res = await callGenesis(settings, `/jobs/${encodeURIComponent(args.jobId)}`, { signal });
+    if (!res.ok || !res.body?.job || typeof res.body.job !== 'object') return res;
+    return { ...res, body: { ...res.body, job: serviceBuildView(res.body.job, args) } };
   },
   async genesis_listDesignSystems(args, settings, signal) {
     const res = await callGenesis(settings, '/design-systems', { signal });
@@ -451,10 +753,16 @@ const HANDLERS = {
   },
 };
 
-/** The MCP `tools/call` result of one call: the API answer (or the Genesis error) as JSON text. */
+/**
+ * The MCP `tools/call` result of one call: the API answer (or the Genesis
+ * error) as JSON text, compact (#9622: one line; the indentation of a
+ * pretty-printed answer was a fifth of its tokens).
+ */
 function toolResult({ ok, httpStatus, body, extra }) {
   const payload = { httpStatus, ...(extra ?? {}), ...body };
-  return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], isError: !ok };
+  // #9676: the once-per-session corpus warning goes first, where it is read.
+  if (extra?.corpusWarning) return { content: [{ type: 'text', text: JSON.stringify({ corpusWarning: extra.corpusWarning, ...payload }) }], isError: !ok };
+  return { content: [{ type: 'text', text: JSON.stringify(payload) }], isError: !ok };
 }
 
 export function hasTool(name) {
@@ -470,7 +778,10 @@ export async function runTool(name, rawArgs, settings, signal) {
     if (!settings.apiKey) {
       return toolResult({ ok: false, httpStatus: null, body: genesisError('GENESIS_API_KEY_MISSING', missingKeyMessage(settings.configFile, settings.apiBase)) });
     }
-    return toolResult(await HANDLERS[name](args, settings, signal));
+    const result = await HANDLERS[name](args, settings, signal);
+    // #9676: an answer that names the compiler's OpenAPPL version is checked against the local corpus.
+    const corpusWarning = corpusWarningFor(sessionOf(settings), settings, result?.body);
+    return toolResult(corpusWarning ? { ...result, extra: { ...(result.extra ?? {}), corpusWarning } } : result);
   } catch (err) {
     if (err instanceof ArgumentError) {
       return toolResult({ ok: false, httpStatus: null, body: genesisError('GENESIS_BAD_ARGUMENTS', `${name}: ${err.message}`) });

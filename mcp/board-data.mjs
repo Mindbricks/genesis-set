@@ -4,7 +4,7 @@
 // next step. Nothing here writes; the keys come from the key store.
 //
 // The design pipeline and the schema are read from the installed mind-set
-// corpus (MIND_SET_HOME or ~/.mind-set/current). design-check and validate are
+// corpus (MIND_SET_HOME or ~/.mind-set/current). The checks are
 // mind-set's own code, loaded from the mind-set package that genesis install
 // recorded (or that sits next to this package); without it the board says the
 // checks are unavailable instead of guessing.
@@ -43,10 +43,17 @@ function readText(file) {
   }
 }
 
-/** The mind-set package folder: the env override, the one genesis install recorded, or the one next to this package. */
+/**
+ * The mind-set package folder: the env override, else the one genesis install recorded, else the
+ * one next to this package. An override is the only folder looked at: when it holds no check code
+ * the answer is null, never a mind-set found elsewhere.
+ */
 export function mindSetPackageDir(env = process.env) {
+  if (env.GENESIS_SET_MIND_SET_PACKAGE) {
+    const dir = path.resolve(env.GENESIS_SET_MIND_SET_PACKAGE);
+    return fs.existsSync(path.join(dir, 'lib', 'design-check.mjs')) ? dir : null;
+  }
   const candidates = [];
-  if (env.GENESIS_SET_MIND_SET_PACKAGE) candidates.push(path.resolve(env.GENESIS_SET_MIND_SET_PACKAGE));
   const installed = readJson(path.join(dataDirOf(env), 'installed.json'));
   if (installed && typeof installed.mindSetPackage === 'string') candidates.push(installed.mindSetPackage);
   try {
@@ -171,13 +178,21 @@ async function validation(env, bp) {
   if (!lib || !schemaText) return { available: false };
   try {
     const { errors, warnings } = lib.validateBlueprint(lib.loadSchema(JSON.parse(schemaText)), bp.raw);
+    const secrets = await mindSetLib(env, 'secrets.mjs');
+    const secretWarnings = secrets?.blueprintSecretWarnings?.(bp.raw) ?? [];
+    const allWarnings = [...warnings, ...secretWarnings.map((warning) => {
+      // The CLI reports these paths relative to the root. Board modules use rooted paths.
+      const warningPath = warning.path;
+      const rooted = warningPath === '$' ? '$' : `$${warningPath.startsWith('[') ? '' : '.'}${warningPath}`;
+      return { ...warning, path: rooted };
+    })];
     return {
       available: true,
       errors: errors.length,
-      warnings: warnings.length,
+      warnings: allWarnings.length,
       first: errors.slice(0, 10).map((p) => lib.formatProblem(p)),
       // Every problem, for the module counts and the module panel; not sent in the state.
-      problems: [...errors, ...warnings].map((p) => ({ level: p.level, path: String(p.path ?? ''), text: lib.formatProblem(p) })),
+      problems: [...errors, ...allWarnings].map((p) => ({ level: p.level, path: String(p.path ?? ''), text: lib.formatProblem(p) })),
     };
   } catch (e) {
     return { available: false, error: e.message };

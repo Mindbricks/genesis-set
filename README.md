@@ -1,9 +1,10 @@
 # genesis-set
 
 > **PRE-RELEASE.** The Genesis Compiler API is open at `https://api.genesiscompiler.com`.
-> Builds are dry runs for now: the code is generated and measured, nothing is pushed yet.
-> `genesis_deliverService` brings a succeeded service build into your project folder; delivery is
-> open to every Genesis account.
+> A build with a `target` pushes each service to your own GitHub or GitLab repository (connect the
+> account in the Genesis portal first); without one it is a dry run. `genesis_deliverService`
+> brings a succeeded service build into your project folder; delivery is open to every Genesis
+> account.
 
 Skills that teach a coding agent (Claude Code, Codex) to use the **Genesis compiler** on an
 OpenAPPL blueprint: what the generated services do at run time, the Genesis steps next to the
@@ -145,8 +146,29 @@ dependencies besides Node 18.
 | `genesis_deliverService` | `GET /jobs/:jobId/archive`, downloaded (sha256 checked) and applied to `<project>/<codename>-<service>-service/` |
 | `genesis_buildDiagrams` | `POST /diagrams`, the whole set written to `diagrams/diagrams.json` of the project |
 
-**Delivery.** Until builds push to your repositories, a succeeded service build comes to your
-machine as an archive. Delivery is open to every Genesis account; `GENESIS_DELIVERY_NOT_ENABLED`
+**Corpus version.** Genesis answers name the OpenAPPL version the compiler runs
+(`openapplVersion`). The server compares it with the installed mind-set corpus
+(`~/.mind-set/current`): an older corpus gets one `corpusWarning` per session, and the version is
+written to `~/.mind-set/compiler.json` (only when that folder exists), where `mindset doctor`
+reads it. **Delta answers.** The validate tools keep the findings of their recent answers for the
+session (in memory only): `previousBlueprintHash` answers only what changed since that answer.
+
+**Push.** `genesis_buildService` with `target: { provider: "github" | "gitlab", namespace,
+baseBranch? }` pushes the service to `<codename>-<service>-service` in that namespace (on a GitLab
+group, under a `<codename>` subgroup), creating the repository when it is missing: one commit per
+changed service, straight to the base branch, never forced. Your files and `service-files/` are
+kept (the manifest rule below). The job answers `commitSha` and `repository`. Genesis keeps no git
+token: it uses the connection you made in the Genesis portal for the one push.
+`GENESIS_GIT_NOT_CONNECTED` / `GENESIS_GIT_RECONNECT_REQUIRED` mean: connect it there, then build
+again. Pull-request mode is not available yet.
+
+**Plan and credit.** Validation, builds and diagrams need a Genesis plan with API access
+(`402 GENESIS_ACCESS_REQUIRED` otherwise). A dry run needs nothing more; a build that pushes also
+needs credit left (`402 GENESIS_INSUFFICIENT_CREDIT`: top up on the Genesis portal). 1 credit = 1000
+added lines of a pushed service; a job's `tokens` is its credit. Use the API key for builds: a
+sign-in token can expire while a build runs.
+
+**Delivery.** A succeeded service build also comes to your machine as an archive. Delivery is open to every Genesis account; `GENESIS_DELIVERY_NOT_ENABLED`
 answers only where Genesis turned it off for the account. `genesis_deliverService` applies it with
 the manifest rule:
 - the generated files are written;
@@ -161,7 +183,7 @@ the project in one answer: three tops (the architecture, the data model and the 
 every diagram they open (a service, its data model, an entity, a business API, a topic, a saga).
 It writes the set to `diagrams/diagrams.json`, replacing the one there, and the board's Diagrams
 tab draws it with click-through between levels. It is free: no credit, no build, open to every
-Genesis account, limited only per minute. Genesis keeps nothing: run it again after each
+Genesis account with API access, limited only per minute. Genesis keeps nothing: run it again after each
 blueprint change to refresh the set (the tab warns when the blueprint changed since). A blueprint
 that does not validate is still drawn, and the answer says so. A build of the document service
 carries the same set in its own `diagrams/diagrams.json`.

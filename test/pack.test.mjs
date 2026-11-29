@@ -69,7 +69,7 @@ describe('npm pack, installed from the tarball', { skip: PACKAGE ? false : 'no b
     assert.match(fs.readFileSync(path.join(PACKAGE, 'README.md'), 'utf8'), /PRE-RELEASE/);
 
     // The fake mind-set takes the lowest version the package's range accepts, so the install
-    // stays offline whatever mind-set version genesis-set needs (^0.2.0 since 0.2.0).
+    // stays offline whatever mind-set version genesis-set needs (^0.3.0 since 0.11.0).
     const range = readJson(path.join(PACKAGE, 'package.json')).dependencies['@mindbricks/mind-set'];
     const [ms] = JSON.parse(npm(['pack', makeMindSet(String(range).replace(/^[~^>=\s]+/, '')), '--json', '--pack-destination', work], work));
     const project = path.join(work, 'project');

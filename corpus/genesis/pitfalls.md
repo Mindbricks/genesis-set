@@ -246,3 +246,31 @@ checks for the database, Redis and Elasticsearch where the service uses them, an
   it was compiled, pulled into the repo, and the service restarted on it.
 - Compiling `auth` first matters when other services read its user, tenant and role shapes;
   after a change to those, compile the dependants again.
+
+## 13. An event that arrives before its row (nodejs)
+
+**Symptom:** a Kafka-triggered update or delete answers 404 and its message lands in the
+dead-letter topic (`KafkaMessageRejected`, status 404), although the row it targets exists a few
+seconds later. Typical shape: a cancellation consumed by billing before the charge was written.
+
+**Cause:** two services write in parallel and nothing orders their events for each other. By
+default a miss of the API's target is a rejection, committed at once.
+
+**Do:** set `kafkaSettings.notFoundRedeliverSeconds` on that get / update / delete API (120 is a
+good start, the ceiling is 900) together with `deadLetterEnabled: true`. While the event is
+younger than the window, a main-target miss is logged as `KafkaTargetNotYetPresent` (warn) and
+the message comes back after 1 to 30 s; after the window it is rejected and dead-lettered with
+`notFoundRedeliveryExhausted: true`. The waiting message holds its partition (the later messages
+of that partition wait behind it), and a redelivered message runs again from the start, so make
+the applier idempotent: guard the write with the state it moves from (`settledAt` is null), never
+with "it has not run yet". Check that state with a validation on the fetched row, not in a
+`whereClause`: a row the clause excludes is a main-target miss like a row not written yet, so a
+duplicate would wait out the whole window; a duplicate of a delete that already applied waits it
+out too. (A re-sent copy with the SAME envelope id is skipped once the first one applied: the
+nodejs controller claims envelope ids in `sys_consumed_event`. The guard is for a duplicate with
+another id.) The full rules are in mind-set,
+`openappl/guides/business-apis/kafka-controllers.md` ("An event that arrives before its row"). To test it, publish the event
+through the test transport (`POST /admin/test-transport/kafka/publish` on the consuming service)
+BEFORE you create the row, then create the row and poll for the effect; a second case creates no
+row and, once the window has passed, asserts the state is unchanged. Other languages reject the
+miss at once until their port lands.

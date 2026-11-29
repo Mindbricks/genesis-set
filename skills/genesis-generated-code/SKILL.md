@@ -25,7 +25,8 @@ ships one additions file under `{{CORPUS}}/genesis/procedures/` with the same na
 
 Read `{{CORPUS}}/genesis/custom-code.md` before you write a library function, an edge
 controller or an arrow-function action. The pattern shapes are mind-set's
-(`{{MIND_SET}}/procedures/blueprint-authoring.md`, section 8); the page says what the compiler
+(`{{MIND_SET}}/procedures/blueprint-authoring/08-library-functions.md`, section 8 of the
+authoring procedure); the page says what the compiler
 generates from them, what the code can call (`LIB`, `API`, `dbLayer`, `common`) and what survives
 a rebuild.
 

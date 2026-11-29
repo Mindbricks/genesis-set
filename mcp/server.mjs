@@ -16,6 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveSettings } from './config.mjs';
 import { closeBoard } from './board.mjs';
 import { closeKeyPage } from './key-page.mjs';
+import { createSession } from './session.mjs';
 import { TOOLS, hasTool, runTool } from './tools.mjs';
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -34,7 +35,7 @@ function serverVersion() {
 }
 
 const INSTRUCTIONS =
-  'Tools for the Genesis Compiler API (builds are dry runs for now; when a call answers GENESIS_UNREACHABLE, the API could not be reached: say so and stop, never report a validation or build that did not happen). ' +
+  'Tools for the Genesis Compiler API (a build with a target pushes to the GitHub / GitLab of the user, without one it is a dry run; when a call answers GENESIS_UNREACHABLE, the API could not be reached: say so and stop, never report a validation or build that did not happen). ' +
   'Validate the whole blueprint with genesis_validateApplication before any build; compile one service at a time with genesis_buildService and follow its jobId with genesis_getServiceBuild until a final status. ' +
   'Blueprint paths are read on this machine and sent inline. Every failure is a Genesis error { error: { code, message, details } }: report the code. ' +
   'Keys (the Genesis API key, provider secrets): never ask for a value in the chat. Register the key with genesis_requestKey, give the user the local key page link it answers, and check genesis_listKeys; ' +
@@ -48,6 +49,8 @@ const INSTRUCTIONS =
  */
 export function serve({ input = process.stdin, output = process.stdout, log = (l) => process.stderr.write(`${l}\n`), env = process.env, cwd = process.cwd() } = {}) {
   const version = serverVersion();
+  // #9676 / #9681: what this session remembers (in memory, until the server exits).
+  const session = createSession();
   const inflight = new Map();
   let buffer = '';
   let ended = false;
@@ -104,7 +107,7 @@ export function serve({ input = process.stdin, output = process.stdout, log = (l
         const ctl = new AbortController();
         inflight.set(msg.id, ctl);
         try {
-          const settings = { ...resolveSettings(env), env, cwd, userAgent: `genesis-set/${version} (mcp)` };
+          const settings = { ...resolveSettings(env), env, cwd, session, userAgent: `genesis-set/${version} (mcp)` };
           for (const p of settings.problems) log(`genesis mcp: ${p}`);
           const result = await runTool(name, params.arguments, settings, ctl.signal);
           if (!ctl.signal.aborted) reply(msg.id, result);

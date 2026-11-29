@@ -1,6 +1,6 @@
 {
   "name": "@mindbricks/genesis-set",
-  "version": "0.10.2",
+  "version": "0.11.0",
   "description": "PRE-RELEASE. Genesis compiler skills for coding agents (Claude Code, Codex): the generated code, its runtime and the Genesis Compiler API, on top of mind-set.",
   "license": "Apache-2.0",
   "repository": {
@@ -41,6 +41,6 @@
     "agent-skills"
   ],
   "dependencies": {
-    "@mindbricks/mind-set": "^0.2.0"
+    "@mindbricks/mind-set": "^0.3.0"
   }
 }

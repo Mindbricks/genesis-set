@@ -118,12 +118,20 @@ export function readTar(buf, { maxBytes = 250 * 1024 * 1024 } = {}) {
   return { entries, skipped };
 }
 
-/** gunzip + readTar, both capped. */
+/**
+ * gunzip + readTar, both capped. A gzip that ends early (Z_BUF_ERROR: the
+ * last block or the CRC / size trailer is missing) is an archive the server
+ * stored cut short (#9591); downloading it again gives the same bytes, so the
+ * message says to build the service again.
+ */
 export function readTarGz(gz, { maxBytes = 250 * 1024 * 1024 } = {}) {
   let tar;
   try {
     tar = zlib.gunzipSync(gz, { maxOutputLength: maxBytes + 64 * 1024 * 1024 });
   } catch (e) {
+    if (e.code === 'Z_BUF_ERROR') {
+      throw new ArchiveError('the archive is cut short (Z_BUF_ERROR: its gzip ends early); downloading it again gives the same bytes: build the service again (genesis_buildService) and deliver the new job');
+    }
     throw new ArchiveError(`the archive is not a readable gzip file (${e.code ?? e.message})`);
   }
   return readTar(tar, { maxBytes });

@@ -13,7 +13,10 @@ to a real slot see [deploy.md](deploy.md); for the build answers see [compile-re
   build overwrites them. Extension goes through custom code, see [custom-code.md](custom-code.md).
 - Env files (nodejs): `.dev.env`, `.test.env`, `.stage.env`, `.prod.env` are committed with secret
   keys left blank; `.<slot>.secrets.env` is your gitignored keystore. There is no `.exp.*` file.
-- `Dockerfile.dev` builds the local image; `Dockerfile.prod` is the production image.
+- `Dockerfile.dev` builds the local image; `Dockerfile.prod` is the production image. An image
+  runs as the unprivileged `node` user (uid 1000) and never contains a `.<slot>.secrets.env`:
+  the generated `.dockerignore` keeps it out of the build. A container gets its secrets at run
+  time, as environment variables or as a read-only keystore file named by `MB_SECRETS_FILE`.
 - Treat the checkout as a build artifact: after any new build of that service, pull it before you
   debug. A checkout at an older commit cannot reproduce a failure of a newer one.
 
@@ -23,7 +26,7 @@ Order, strongest first:
 
 ```
 non-empty variable in the process environment (shell, compose, orchestrator)
-  > .<slot>.secrets.env       (your local keystore)
+  > the keystore: the file MB_SECRETS_FILE names, else .<slot>.secrets.env (your local keystore)
   > .<slot>.env               (committed slot file)
 ```
 
@@ -69,6 +72,18 @@ uuidgen                                             # any UUID works as the key 
 Put the PEM in double quotes when it goes into a `.env`. Keys are yours; the compiler never
 holds them.
 
+Peer tokens need nothing more. `PROJECT_ID` is set in every slot file (the blueprint's id, or
+its codename), and each nodejs service publishes its own public key at
+`/.well-known/jwks/services/<PROJECT_ID>/<service>`; a service checks a peer's token against the
+copy it reads from the peer's own address (`SERVICE_<NAME>_URL`, `AUTH_SERVICE_URL` for the login
+service). A peer token refused with `SERVICE_<NAME>_URL is unset or not absolute` names the
+address to set; `SERVICE_<NAME>_PUBLIC_KEY_PEM` (the peer's public key, `openssl pkey -in key.pem
+-pubout`) pins the key instead of fetching it. The test transport's machine-token mint reads the
+peer's build language from the same document (`mbLanguage`) at the same address before it mints
+for that peer, so a stand-in key host must serve `{ "keys": [...], "mbLanguage": "<language>" }`;
+a pinned peer, or one that answers without the member, is refused with
+`422 TEST_TRANSPORT_TARGET_UNVERIFIED` (see [testing.md](testing.md)).
+
 ## 4. Start the stack
 
 Two ways. Pick by what you need.
@@ -82,8 +97,10 @@ in every service repo under `deploy/docker-compose/`:
 - Every deployable service of the build, each built from its own repo at `../../../<repo>`
   (the repo you stand in is `../..`), running its DEV slot image.
 - Infrastructure by need: PostgreSQL (PostGIS 16) and/or MongoDB 7 by the service's `dbType`;
-  Redis 7 and Elasticsearch for every backend service; Kafka 3.7 (KRaft) for all.
+  Redis 7 and Elasticsearch 9 for every backend service; Kafka 3.7 (KRaft) for all.
   They are reachable inside the compose network only; nothing but the services publishes a port.
+  There is no PDF engine and no S3 store: a service that renders PDFs or uses a native bucket
+  needs them added (section 4b, "What a native service needs besides the database").
 - Every password is a `${VAR}` reference; no secret value is written into the files.
 
 ```sh
@@ -91,16 +108,36 @@ cd deploy/docker-compose
 cp .env.example .env
 cp .providers.secrets.env.example .providers.secrets.env
 # fill .env: POSTGRES_PASSWORD (and MONGO_PASSWORD), the signing keys per service
+# run the README's `(umask 077 && touch ...)` line: it creates the missing keystores
 docker compose up --build
 ```
 
 - Needs Docker Compose 2.24 or later (optional `env_file`). `.env` and `.providers.secrets.env`
   are gitignored.
+- Start order: Kafka (healthy), then the one-shot `kafka-init`, which creates every project topic
+  listed in `kafka-topics.txt` that the broker does not have yet and exits; then the services; the
+  MCP bridge last, once its peers' `/health` says the boot finished. A first start on a fresh Kafka
+  volume waits for `kafka-init` (about 20 to 30 s for some 150 topics); later starts create
+  nothing. `kafka-init` exiting 0 is normal: `docker compose ps -a` shows it as exited.
 - The MongoDB password goes into a connection URL: use a URL-safe one.
 - Container env wins over the baked slot file. The stack sets, per service: `DB_HOST`, `DB_PORT`,
   `DB_USER`, `DB_PASSWORD` (or `MONGO_URL`), `REDIS_URL`, `ELASTIC_HOST`, `KAFKA_BROKERS`,
   `KAFKA_ENABLED_IN_DEV=true` (the dev slot keeps Kafka off otherwise), `AUTH_SERVICE_URL` and
-  `SERVICE_<NAME>_URL` as `http://<service>:<port>` for peers inside the stack.
+  `SERVICE_<NAME>_URL` as `http://<service>:<port>` for peers inside the stack, `NODE_OPTIONS`
+  (the heap cap) and, for a nodejs service, `MB_SECRETS_FILE`. The MCP bridge gets the stack's
+  `REDIS_URL` too, so its rate limits are shared through Redis.
+- The keystore is handed in at run time, never built into an image: each nodejs service's
+  `.dev.secrets.env` (at its repo root) is mounted read-only as a compose secret at
+  `/run/secrets/<service>.secrets.env`, and `MB_SECRETS_FILE` names that path. Docker refuses to
+  start a container whose secret file is missing, so run the README's `touch` line first (it
+  creates an empty 0600 file only where none exists). On Linux the images run as uid 1000: a 0600
+  keystore owned by another uid is skipped with a log line, and the service starts without it.
+- Every container has a memory cap (`mem_limit`): 1024 MB per backend service and 512 MB for the
+  MCP bridge, with the V8 heap at 75% of it in `NODE_OPTIONS`; PostgreSQL and MongoDB 512 MB,
+  Redis 256 MB, Elasticsearch and Kafka 1024 MB, Mailpit 64 MB. A container over its cap is killed
+  (exit code 137 in `docker compose ps -a`) and restarted. Raise a cap in a
+  `docker-compose.override.yml` next to the file (the README shows one), never in the generated
+  file: the next build rewrites it.
 - A peer the build does not include is `${KEY:-}`, an empty line you fill in `.env` if you run
   that peer somewhere else. A missing address shows up later as an inter-service error.
 - Provider credentials (payment, mail, storage) are passed to every service from one file. Add the
@@ -152,12 +189,54 @@ Use it when you reproduce one service and its siblings run elsewhere.
    `KAFKA_BROKERS`, or `MONGO_URL`). The simplest source is the same compose file: bring up only
    the infra services (`docker compose up -d postgres redis elasticsearch kafka`), then publish
    their ports yourself if the compose file does not (it does not by default).
-2. `npm install` in the repo once, then `npm run dev` (or `npm run build` and `npm run start-dev`).
-3. The service binds its own port. Every sibling the request path calls must also be running, on
+2. `npm install` in the repo once, then start it with the process timezone set to UTC:
+   `TZ=UTC npm run dev` (or `npm run build` and `TZ=UTC npm run start-dev`; in PowerShell set
+   `$env:TZ = 'UTC'` first). A service built with the runtime as a package (no `src/common/`, a
+   `"common": "npm:@mindbricks/genesis-common@<version>"` dependency) fetches the runtime from the
+   npm registry in this step like any other dependency. A container runs in UTC, a native process
+   follows the machine's timezone, and code that reads the local clock (a `timeOfDay` promotion
+   rule compares the local hour) disagrees with tests written against UTC. Set `TZ=UTC` before you
+   call a native run's date or time failure a defect.
+3. Run what the service uses beyond the four infrastructure services (the section "What a native
+   service needs besides the database" below).
+4. The service binds its own port. Every sibling the request path calls must also be running, on
    its own dev port or in compose, and its address must be in this service's env.
-4. Kafka advertises the in-network name `kafka:9092`. A native process on the host cannot resolve
+5. Kafka advertises the in-network name `kafka:9092`. A native process on the host cannot resolve
    it unless `kafka` maps to `127.0.0.1` in `/etc/hosts`. Say so when a Kafka-consuming service runs
    natively and does not get its events.
+
+**What a native service needs besides the database.** The generated compose stack carries
+PostgreSQL (or MongoDB), Redis, Elasticsearch and Kafka only. A service that uses more has to be
+given it, in the compose path as well as natively:
+
+- **Elasticsearch 9.x.** The generated nodejs services use the version 9 client
+  (`@elastic/elasticsearch` 9) and the stack runs Elasticsearch 9.0. An 8.x server refuses that
+  client's requests, so reads that use Elasticsearch fail as if it were down. Start a 9.x server
+  and set `ELASTIC_HOST` to its address (`http://localhost:9200`).
+- **Gotenberg 8, for PDF rendering.** A service with a PDF template or a render action posts to
+  Gotenberg at `GOTENBERG_URL`. Unset, it falls back to the public demo engine: flaky, and a third
+  party that would read your document. Never render real data there.
+  `docker run -d --name gotenberg -p 3000:3000 gotenberg/gotenberg:8`, then
+  `GOTENBERG_URL=http://localhost:3000`.
+- **An S3-compatible store, for a native bucket** (and for a remote bucket that falls back to the
+  native store). Any store that serves path-style S3 will do (a SeaweedFS or MinIO container). Set
+  `NATIVEBUCKET_ENDPOINT` to its S3 address, put `NATIVEBUCKET_ACCESS_KEY_ID` and
+  `NATIVEBUCKET_SECRET_ACCESS_KEY` in the gitignored `.dev.secrets.env`, and create the bucket
+  named by `NATIVEBUCKET_DEFAULT_BUCKET` (default `<codename>-native`) in the store first:
+  a missing bucket answers `503 BUCKET_NOT_FOUND`. `NATIVEBUCKET_REGION` defaults to `us-east-1`.
+  Set `NATIVEBUCKET_PUBLIC_PRESIGN_BASE` to an address the client can reach (on one machine, the
+  same URL as the endpoint): without it `/upload-url` answers
+  `503 NATIVE_BUCKET_PUBLIC_PRESIGN_BASE_MISSING` (use the through-server `/upload`), and on a
+  nodejs service downloads stream through the service instead of redirecting. Without the key
+  pair the service still starts; file operations answer `503 BUCKET_PROVIDER_NOT_CONFIGURED` and `/health` shows
+  `nativeBucketStore` as degraded.
+- **The machine-token mint needs no `FRAMEWORK_URL`.** A build from the Compiler API has none
+  (none is emitted). The test transport's mint asks the target service for its build language at
+  the address the peer-token check already uses (`SERVICE_<NAME>_URL`, `AUTH_SERVICE_URL` for the
+  login service), so set those addresses and nothing else. A service built before that lookup
+  existed answered a mint with `422 TEST_TRANSPORT_TARGET_UNVERIFIED` when `FRAMEWORK_URL` was
+  unset: rebuild it. A peer pinned by `SERVICE_<NAME>_PUBLIC_KEY_PEM` is still refused (see
+  [testing.md](testing.md)).
 
 ### 4c. No container runtime on the machine
 
@@ -193,7 +272,7 @@ so one service can run with just a PostgreSQL (or MongoDB) and no container at a
    `MONGO_URL`) in the gitignored `.dev.secrets.env` or in the shell environment. Both win over
    the committed `.dev.env` (section 2), which you never edit. The service creates its own
    database on the server.
-3. **Start it.** `npm install`, then `npm run dev` (4b).
+3. **Start it.** `npm install`, then start with `TZ=UTC` as in 4b.
 
 Say what is missing before you report anything:
 

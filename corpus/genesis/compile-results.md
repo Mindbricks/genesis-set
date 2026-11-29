@@ -12,19 +12,20 @@ tell you. The compile result an agent reads is the job from `genesis_getServiceB
 - The build row (`GET /builds/:id`) is the summary: status, per-service status, line counts,
   `totals`, `deployArtifacts`. The log tail and the file list are NOT on it: they live on the job.
 - Read the JOB for anything you need to act on. Poll it with a growing interval (5 s, 10 s,
-  then 30 s) until the status is final: `succeeded`, `failed` or `cancelled`.
+  then 30 s) until the status is final: `succeeded`, `failed`, `cancelled` or `skipped`.
 - A job of another account answers `404 GENESIS_JOB_NOT_FOUND`, the same as a wrong id.
 
 ## 2. Statuses
 
-Job (service) status: `pending`, `running`, `succeeded`, `failed`, `cancelled`.
+Job (service) status: `pending`, `running`, `succeeded`, `failed`, `cancelled`, `skipped` (never
+started: the plan check before it refused; `error.code` says why, see section 5).
 
 Build status: `queued`, `running`, then one of:
 
 | Build status | Meaning | What to do |
 |---|---|---|
 | `succeeded` | every service of the build succeeded | read each job before saying so (section 3) |
-| `partial` | some services succeeded, some failed (a failed service never stops the others) | use the complete services, repair the failed ones one by one |
+| `partial` | some services succeeded, some failed (a failed service never stops the others) or were `skipped` because the credit ran out during a build that pushes (`error.code` `GENESIS_INSUFFICIENT_CREDIT`) | use the complete services, repair the failed ones one by one; after a top-up, build the skipped ones |
 | `failed` | no service could be generated; `error.code` is `GENESIS_BUILD_FAILED`, or `GENESIS_INTERNAL_ERROR` / `GENESIS_BUILD_INTERRUPTED` (section 5) | read the job errors, then the code table |
 | `cancelled` | a cancel arrived; services not started are `cancelled`, a finished service keeps its result | start a new build when you still want the rest |
 
@@ -35,18 +36,24 @@ pending job is not a result.
 
 | Field | How to read it |
 |---|---|
-| `id`, `buildId`, `serviceName`, `codename`, `language`, `dryRun` | which build and service this is. `language` is `nodejs` for `mcpbff` whatever the build language is. `dryRun: true` means the code was generated and measured and nothing was pushed (the only mode for now) |
+| `id`, `buildId`, `serviceName`, `codename`, `language`, `dryRun` | which build and service this is. `language` is `nodejs` for `mcpbff` whatever the build language is. `dryRun: true` means the code was generated and measured and nothing was pushed; `dryRun: false` is a build that pushed to the user's repository |
 | `status` | section 2 |
 | `createdAt`, `startedAt`, `finishedAt` | `startedAt` is null while the job waits; a long gap between `createdAt` and `startedAt` is queueing, not slowness |
-| `addedLines`, `deletedLines` | the git diff of the generated tree against the previous state of the service repo (an empty base on a first build) |
-| `files`, `binaryFiles` | count of changed text files and of changed binary files |
-| `fileList`, `fileListTruncated` | the changed paths, at most 2000, the manifest file left out. `fileListTruncated: true` means the list is cut, the counts are not |
-| `tokens` | the billed amount of this job: it equals `addedLines`. A dry run is not charged while charging is not open |
+| `addedLines`, `deletedLines` | the git diff of the generated tree against the previous state of the service repo (an empty base on a first build), without the runtime library (`runtime`) |
+| `runtime` | the runtime library every service carries (`src/common/` in nodejs, `mindbricks-common/` in rust): `{ path, files, addedLines, deletedLines }`. Generated, pushed and delivered, never charged: `addedLines`, `files`, the file list and `tokens` leave it out. Null for a language without one |
+| `buildOptions` | the options the job was compiled with (`stripComments`, `includeUnitTests`, `runtimePackage`; `{}` for a job compiled before they existed, or in another language than nodejs) |
+| `runtimeMode` | how a nodejs service carries the runtime: `{ "mode": "package", "version" }` (the npm package `@mindbricks/genesis-common` at that exact version, no `src/common/`), or `{ "mode": "copy", "reason" }` (`src/common/`; `reason` says why a build that asked for the package copied it, for example the runtime changed after the last published version, and is null when the build asked for the copy). Null for a service without a runtime (document, mcpbff, panel) and for a job compiled before it. A copy with a reason is not a failure: the service is complete |
+| `files`, `binaryFiles` | count of changed text files and of changed binary files (the runtime library left out) |
+| `fileSummary` | what `genesis_getServiceBuild` answers instead of the file list: `count` (paths on the list, at most 2000, the manifest file left out), `truncated` (`true`: the list is cut at 2000, `files` and the line counts are not), `addedLines` / `deletedLines` of the listed files, and `topDirs`, the 10 folders (first two levels, `.` = the repository root) with the most changed files |
+| `fileList`, `filesTotal`, `nextOffset` | only with `includeFiles: true` (or `filesPrefix` / `filesOffset` / `filesLimit`): one page of the changed paths, each with its `addedLines` / `deletedLines` (`null` for a binary file). `filesTotal` counts the paths that match `filesPrefix`; pass `nextOffset` back as `filesOffset` for the next page (`null`: last page) |
+| `tokens` | the credit of this job: `addedLines / 1000`, 4 decimals (1 credit = 1000 added lines). Only a pushed service is charged; a dry run never is |
 | `manifest` | what the build did to the files already in the repo (section 4) |
-| `commitSha`, `pullRequestUrl` | null while builds are dry runs; they name the pushed commit / pull request once pushing opens. Null is not a failure |
+| `commitSha` | a build with a target: the commit on the base branch that holds this job's code (the pushed commit, or the unchanged head when there was nothing to commit). Null on a dry run without a target. Null is not a failure |
+| `repository` | a build with a target: `{ provider, namespace, fullPath, url, branch, created, result }`; `result` is `pushed` (a new commit), `unchanged` (nothing to commit, 0 lines) or `measured` (a dry run). Null without a target |
+| `pullRequestUrl` | null: pull-request mode is not open yet |
 | `deployArtifacts` | null when no `deployTargets` were asked; otherwise one entry per target with `status` (`emitted` or `skipped`), `path`, `files`, `reason` |
 | `error` | null, or `{ code, message }` (section 5). `message` is cut at 2000 characters, workspace paths are masked |
-| `logTail` | the last 50 lines of the service's compile log, each cut at 500 characters; the queue's own scheduling lines are dropped |
+| `logTail` | the last 50 lines of the service's compile log, each cut at 500 characters; the queue's own scheduling lines are dropped. `genesis_getServiceBuild` keeps the last 10 of a `succeeded` job (`logLinesOmitted` counts the others; `includeLog: true` keeps all) and every line of a failed one |
 
 Rules:
 
@@ -57,8 +64,13 @@ Rules:
   blaming the compiler.
 - `deployArtifacts[].status: "skipped"` is normal for a part that has no container image
   (the document service, the frontend prompt docs). Its `reason` says so.
-- `fileList` is the way to see what a build touched. Open a few generated files; do not
-  take the counts as proof the right code exists.
+- A nodejs job built with the defaults has no comments in `src/**/*.ts` (tool directives and
+  license headers stay) and no unit tests (`src/__tests__/` and the runtime's suites are left
+  out; `npm test` passes with none). That is `buildOptions`, not a missing part: build with
+  `stripComments: false` / `includeUnitTests: true` to get them.
+- `fileSummary.topDirs` shows where a build wrote; `includeFiles: true` with a `filesPrefix`
+  lists the paths under one folder. Open a few generated files; do not take the counts as
+  proof the right code exists.
 
 ## 4. The `manifest` summary
 
@@ -81,7 +93,7 @@ What to do with it:
   failure. Diff the repo against its last commit, restore what mattered through the
   blueprint (custom code belongs in the places `custom-code.md` names) and rebuild.
 - `removedFiles > 0` after you renamed or removed a design object is expected. After no
-  blueprint change it is not: look at which files with `fileList`.
+  blueprint change it is not: look at which files with `includeFiles: true`.
 - Everything under `service-files/` is always yours: it is kept even over a generated
   path and never listed in the manifest.
 - A broken manifest in the repo (not JSON, wrong schema, a bad path) is not treated as a
@@ -101,6 +113,9 @@ build-level ones.
 | `GENESIS_MANIFEST_INVALID` | job | `.genesis/manifest.json` of the repo is invalid (section 4) | repair the manifest file, rebuild |
 | `GENESIS_DIFF_FAILED` | job | the code was generated but could not be measured against the repo | rebuild once; if it repeats, report it with the job id and the log tail |
 | `GENESIS_BUILD_FAILED` | build | no service of the build could be generated | read each job's own error |
+| `GENESIS_INSUFFICIENT_CREDIT` | job, build | the credit ran out during a build that pushes (a dry run needs no credit): the services after the one that crossed it are `skipped` | the user tops up on the Genesis portal; build the skipped services again |
+| `GENESIS_AUTH_EXPIRED` | job, build | the sign-in token expired during the build; the rest are `skipped` | sign in again, or use the API key (it does not expire), and build the skipped services |
+| `GENESIS_RIGHTS_UNAVAILABLE` | job, build | Genesis could not check the plan, so the rest were not started (`skipped`) | build the skipped services again in a minute |
 | `GENESIS_BUILD_INTERRUPTED` | build | the worker stopped (no sign of life for 10 minutes); unfinished services are `cancelled` | start a new build with a NEW idempotency key. Services that finished keep their result |
 | `GENESIS_INTERNAL_ERROR` | build | the compiler could not finish the build | one retry with a new key; if it repeats, report it, do not loop |
 
@@ -208,7 +223,7 @@ Rules:
   backend result says nothing about it.
 - Record target, toolchain version, commit and the command beside the verdict.
   "Compiles" without these is a guess.
-- Pin the check to a commit. The repo's HEAD, the job's `commitSha` (once pushing exists)
+- Pin the check to a commit. The repo's HEAD, the job's `commitSha` (a build with a target)
   and what you run must be the same code. A local edit of a generated file makes your result
   about the edit, not the build.
 
@@ -233,7 +248,7 @@ After you start the service yourself (see [run-locally.md](run-locally.md)):
 - Copy routes from the generated service's API documents or route list; never build a URL
   from a blueprint `routePath` or from REST habit. For example the login route is
   `POST /login`, not `POST /auth/login`.
-- A pull request URL, a commit sha, a `fileList` or a `succeeded` status are links and
+- A pull request URL, a commit sha, a file list or a `succeeded` status are links and
   counts. None of them is a passing compile, a booted service or working business logic.
   Report each fact with its own evidence: validated, generated, measured, compiled,
   booted, healthy, tested.

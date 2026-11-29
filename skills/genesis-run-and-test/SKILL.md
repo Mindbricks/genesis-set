@@ -22,8 +22,8 @@ tools. Everything stays on the user's machine; nothing is sent to Genesis.
 ## Steps
 
 1. Check out every service repository of the build side by side, at the commit of the build you
-   test. Without push (pre-release), the repositories come from wherever the user keeps the
-   generated code.
+   test: the job's `commitSha` when the build pushed (a build with a `target`), otherwise the
+   service folders `genesis_deliverService` wrote, or wherever the user keeps the generated code.
 2. Start the stack: the `docker-compose` deploy files when the build asked for them
    (`deploy/docker-compose/README.md`), or one service natively (`npm run dev`) against local
    infrastructure. Generate an Ed25519 signing key per service first.
@@ -38,7 +38,10 @@ tools. Everything stays on the user's machine; nothing is sent to Genesis.
 3. Wait for `/health` to say ready (`readiness.ready: true`, `boot.state: ready`). A 200 alone is
    only alive.
 4. Run the suite; drive what HTTP cannot reach through the test transport as super-admin; never
-   weaken an assertion to get green.
+   weaken an assertion to get green. A machine token for a PEER service is minted only when that
+   peer's own JWKS document, at the address the minting service has for it, reports a verified
+   language (`mbLanguage`); a `422 TEST_TRANSPORT_TARGET_UNVERIFIED` names the reason in
+   `extra.targetLanguage` (testing.md, the test transport).
 5. A failure: reproduce it, then route the fix (blueprint, custom code, the user's own deploy, or
    a compiler fault reported with the job id). Never patch a generated file.
 6. Payment and subscription flows: follow the ladders in

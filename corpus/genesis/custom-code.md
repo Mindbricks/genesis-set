@@ -3,7 +3,8 @@
 This page is for the moment a blueprint needs behaviour that its patterns cannot express. It says
 where custom code lives, how the compiler turns it into the generated service, what it can call at
 run time, and what survives a rebuild. How to design the library and edge patterns themselves is
-in mind-set (`procedures/blueprint-authoring.md`, section "Library functions"); this page covers
+in mind-set (`procedures/blueprint-authoring/08-library-functions.md`, section "Library functions"
+of the authoring procedure); this page covers
 what the compiler does with them. Related pages: [compiler-api.md](compiler-api.md),
 [compile-results.md](compile-results.md), [testing.md](testing.md), [pitfalls.md](pitfalls.md).
 
@@ -18,8 +19,8 @@ what the compiler does with them. Related pages: [compiler-api.md](compiler-api.
    through every rebuild. Service files under `service-files/` are always yours.
 4. **Where service-file bytes live.** The bytes stay in your service repo. The blueprint
    holds only the manifest (`path`, `visibility`, `contentType`, `size`, `sha256`); the compiler
-   reads the bytes from your repo once builds compile onto your repositories. Until then (dry runs)
-   a build skips the declared service files and its log says so (`service files skipped
+   will read the bytes from your repo in a later release. A build that pushes keeps
+   `service-files/` as it is; today every build skips the declared service files and its log says so (`service files skipped
    in Genesis builds`).
 5. **Custom code runs with the service's full privileges.** There is no sandbox for MScript, arrow
    functions, library functions or edge functions. Review them like any code you ship.
@@ -318,6 +319,37 @@ translator warnings. Use the failed build's `buildErrors` entry to locate the
 service, slot and source expression. Read [the compile result guide](compile-results.md)
 for diagnosis and repair the exact expression that failed.
 
+## Guarded writes from a lifecycle hook
+
+A lifecycle hook runs after its transition, and two facts of one source can be
+in flight at once: a settlement voids the original invoice and issues a fee
+invoice, and the original's `afterInvoiceFinalized` arrives last. The runtime
+skips a trigger whose state the invoice has left (`InvoiceLifecycleEventStale`:
+an `afterInvoiceFinalized` of an invoice voided since runs no hook), and a late
+provider event that did not move the invoice fires nothing. A hook that writes
+one record's id onto ANOTHER row still compares before it writes, so a slow
+hook of an older invoice never replaces a newer one: keep the order key next to
+the reference (`invoice.issuedAt` for an invoice; `firedAt`, the instant the
+hook runs, is in scope too) and write only when the stored one is missing or
+not newer.
+
+```js
+// afterInvoiceFinalized: point the charge at THIS invoice, unless a newer one
+// already took its place (a settlement that voided this one and issued another).
+// API.getCharge / API.setChargeInvoice stand for the design's own business APIs.
+const charge = await API.getCharge({ chargeId: invoice.metadata?.sourceObjectId })
+if (!charge.invoiceIssuedAt || charge.invoiceIssuedAt <= invoice.issuedAt) {
+  await API.setChargeInvoice({
+    chargeId: invoice.metadata?.sourceObjectId,
+    invoiceId: invoice.providerInvoiceId,
+    invoiceIssuedAt: invoice.issuedAt,
+  })
+}
+```
+
+The same rule holds for a payment hook that stamps a ticket or a charge: carry
+the key the event names and compare it with the stored one in the write.
+
 ## What custom code can call (nodejs)
 
 Import aliases, resolved at compile time, at run time and under test:
@@ -339,7 +371,10 @@ Useful `common` exports: `ServicePublisher` (Kafka event with the caller's sessi
 `QueryCache` and `QueryCacheInvalidator`, `getLogger`, `newUUID`, `runMScript`, and the
 Ed25519 helpers `signServiceToken` / `verifyServiceToken`. There is no OpenAI or Stripe client
 export: AI and payments go through their blueprint settings. The authoritative export list is the
-generated `src/common/index.ts` in the service repo; check there before relying on a name.
+runtime the service carries: `src/common/index.ts` in the service repo, or, for a service that
+takes the runtime as the npm package (a `"common": "npm:@mindbricks/genesis-common@<version>"`
+dependency, no `src/common/`), `node_modules/common/index.d.ts` after `npm install`; check there
+before relying on a name.
 
 Two helpers live on the API manager, so MScript and arrow functions reach them as `this.*`:
 `this.hashPassword(plain)` (bcrypt, cost 10) and `this.hashCompare(plain, hashed)`. Both return
@@ -431,12 +466,26 @@ Rules for code you write:
   the `*WithStatus` helpers (`{ data, failure }`), or check `checkIndexState()` whenever the degraded
   value is an answer you act on. An unconfigured Elasticsearch client still returns the empty value
   even with `onError: 'throw'`.
-- `fetchRemoteObjectByMQuery(object, query, ctx?)` and the list, stats and `*ByElasticQuery` variants
-  take an optional trailing `{ session, requestId }`. The plain helpers collapse "absent" and "not
-  answered" into `null` or `[]`.
+- The context is the LAST argument, after every optional positional one:
+  `fetchRemoteObjectByMQuery(object, query, ctx?)`,
+  `fetchRemoteObjectByElasticQuery(object, elasticQuery, ctx?)`,
+  `fetchRemoteListByMQuery(object, query, from = 0, size = 100, sort = null, ctx?)`,
+  `fetchRemoteListByElasticQuery(object, elasticQuery, from = 0, size = 100, sort = null, ctx?)` and
+  `fetchRemoteStatsByMQuery(object, query, stats = ['count'], bucketBy?, ctx?)`. A list call written
+  `fetchRemoteListByMQuery(name, query, ctx)` passes the context as `from`; write
+  `fetchRemoteListByMQuery(name, query, 0, 100, null, ctx)`. `ctx` is
+  `{ session?, requestId?, includeArchived?, textFields? }`. The plain helpers collapse "absent" and
+  "not answered" into `null` or `[]`; the `*WithStatus` variants take the same arguments and answer
+  `{ data, failure }`.
 - Not tenant-scoped. The index is namespaced by the project codename only and the session is never
   consulted on a read. Add the tenant column to your query yourself, failing closed:
-  `convertMQueryToElasticQuery({ companyId: ctx.session?.tenantId ?? null, status: 'active' })`.
+  `convertMQueryToElasticQuery({ companyId: api.callerTenantId ?? null, status: 'active' })`, where
+  `api` is the API manager the library function was handed (`LIB.fn(this)`). `callerTenantId` is the
+  effective tenant of the call: the user session's tenant, a machine call's signed `callerTenantId`
+  claim, or the resolved tenant header, the same value the framework pins its own reads to. Do not
+  read `session.companyId` (a machine call has no user session) or `api.companyId` (a same-named
+  parameter of the API replaces it). The runtime context card
+  (`guides/business-apis/runtime-context.md`) lists what each caller puts where.
 - Not access-scoped. Every data object is projected, whatever its `dataObjectAccess`, and the
   owner's Business API gates (such as `ownershipCheck`) do not run. For a read that must honour the
   owner's rules, or must see the database, use an `InterserviceCallAction` to the owner's API.

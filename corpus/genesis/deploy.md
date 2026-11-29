@@ -5,9 +5,9 @@ deploy itself is run by the user, or by you on the user's behalf, with the user'
 the target. No deploy credential ever goes to Genesis, into the blueprint or into a project file.
 This page lists, per target, what Genesis writes and the commands that deploy it.
 
-> **Delivery first.** Builds are dry runs for now: nothing is pushed to the user's repositories.
-> `genesis_deliverService` brings the service with its `deploy/<target>/` files to this machine,
-> and the steps below work from that folder. Where delivery is turned off for the account
+> **The code first.** A build with a `target` pushed each service, with its `deploy/<target>/`
+> files, to the user's repository: work from a checkout of it. Otherwise `genesis_deliverService`
+> brings the service to this machine, and the steps below work from that folder. Where delivery is turned off for the account
 > (`GENESIS_DELIVERY_NOT_ENABLED`) there is nothing to deploy yet: say so, and do not write a target's files by hand as
 > if Genesis had generated them.
 
@@ -52,6 +52,18 @@ it wins.
   Set them as secret variables on the target (`SERVICE_PRIVATE_KEY_PEM` / `SERVICE_KID` per
   service on Railway, `<SERVICE>_SERVICE_PRIVATE_KEY_PEM` / `<SERVICE>_SERVICE_KID` in the
   compose `.env`). Never commit a key file.
+- **How the services trust each other.** `PROJECT_ID` is already set in every generated slot
+  file (the blueprint's id, or its codename when it has none); it is the project half of every
+  service token (`svc:<service>@<PROJECT_ID>`), so keep it the same in every service. Each nodejs
+  service publishes its own public key at `/.well-known/jwks/services/<PROJECT_ID>/<service>`
+  and checks a peer's token against the peer's copy, read from the address it calls that peer
+  on (`SERVICE_<NAME>_URL`, `AUTH_SERVICE_URL` for the login service). No separate key host is
+  needed. To check a peer's tokens without reading its address (a service outside the build),
+  set `SERVICE_<NAME>_PUBLIC_KEY_PEM` to its public key (`openssl pkey -in <service>.pem
+  -pubout`); it wins over the fetch. The same document carries the service's build language
+  (`mbLanguage`), and the test transport's machine-token mint reads it before it mints for a
+  peer: a hand-made key host that stands in for a service must serve
+  `{ "keys": [...], "mbLanguage": "<language>" }`, and a pinned peer is never minted for.
 - **Peer addresses.** In the test, stage and prod slot files the addresses of the other services
   (`AUTH_SERVICE_URL`, `SERVICE_<NAME>_URL`, ...) are blank on purpose: the deploy sets them.
   The compose file and the Railway variables already wire the services of the same build.
@@ -89,11 +101,13 @@ service repository carries the same stack.
    cp .env.example .env
    cp .providers.secrets.env.example .providers.secrets.env
    # fill in .env (passwords, signing keys) and the provider credentials you use
+   # run the README's `(umask 077 && touch ...)` line: it creates the missing keystores
    docker compose up --build
    ```
 
 3. `docker compose ps` shows the health of each container; `docker compose logs -f <service>`
-   follows one service.
+   follows one service. The one-shot `kafka-init` creates the project's Kafka topics
+   (`kafka-topics.txt`) before the services start and then exits; that is expected.
 
 Notes:
 - Docker Compose 2.24 or newer is needed (the provider file is an optional `env_file`).
@@ -101,6 +115,14 @@ Notes:
   both. Use URL-safe passwords (the MongoDB password goes into a connection URL). Put a PEM into
   `.env` in double quotes.
 - The infrastructure is reachable only inside the compose network.
+- **Keystores:** no image contains a keystore. Each nodejs service's `.dev.secrets.env` is mounted
+  read-only at run time (a compose secret at `/run/secrets/<service>.secrets.env`, named by
+  `MB_SECRETS_FILE`); a missing file stops that container from starting, which is why the README's
+  `touch` line creates the empty ones first. A self-built image you run elsewhere gets its keystore
+  the same way (mount it and set `MB_SECRETS_FILE`) or its values as plain env.
+- **Memory:** every container has a `mem_limit` (1024 MB per backend service, 512 MB for the MCP
+  bridge, the V8 heap at 75% of it in `NODE_OPTIONS`; fixed caps for the infrastructure, listed in
+  the README). Raise one in a `docker-compose.override.yml`, never in the generated file.
 - **Mail and SMS:** the stack runs a `mail-sink` service (Mailpit). A mail the services cannot
   deliver (no complete email provider) and an SMS with no SMS provider, which travels to the sink
   as a mail, land there; read them at `http://localhost:8025`. The services reach it at their
@@ -207,8 +229,13 @@ the target the user picks.
 - **Point the backend at the frontend.** Set `FRONTEND_URL` on each backend service to the
   frontend's public address: the generated deploy files leave it for you ("your frontend"). The
   services read it for the session cookie's default domain and for the return addresses of
-  connect flows. If the backend limits CORS (a nodejs service: `CORS_CONTROL_ACTIVE=true` with
-  `ALLOWED_ORIGINS`), add the frontend's origin there; the service README names its variables.
+  connect flows. A nodejs service also trusts that origin for browser calls (CORS) and no other:
+  a frontend served from any other origin (a second app, another host) goes into
+  `ALLOWED_ORIGINS` (comma-separated `https://host[:port]` origins). When the blueprint turns CORS
+  control on (`CORS_CONTROL_ACTIVE=true`), `ALLOWED_ORIGINS` is the whole list, so the frontend's
+  origin must be in it too. Only a dev slot also trusts `http://localhost` on any port; a test slot
+  answers other origins without credentials (a bearer-token frontend works, a cookie session does
+  not cross).
 - **Deploy with the user's own login** on that target, as for the backend.
 - **Verify it in a browser:** the page loads on its public address, a sign-in works, and a screen's
   API call succeeds with no CORS error. Report the address and what you checked.

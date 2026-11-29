@@ -3,6 +3,7 @@
 // without one, and the key never printed.
 
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -124,5 +125,44 @@ describe('the CLI', () => {
     assert.match(res.stdout, /stage\.genesiscompiler\.com\/keys/);
     const doc = run(pkg, h, ['doctor'], { mindSet: makeMindSet(), env });
     assert.match(doc.stdout, /not set \(GENESIS_API_KEY, or "genesis config set-key"; create one at https:\/\/stage\.genesiscompiler\.com\/keys\)/);
+  });
+});
+
+describe('the hidden prompt on a terminal', () => {
+  // The CLI tests run without a terminal and the step tests inject readSecret, so the real
+  // terminal reader is driven here through a stand-in terminal stdin: echo must be off
+  // (raw mode) before the first key press and restored after Enter.
+  test('reads the key with echo off, restores the terminal after Enter and stores the key', async () => {
+    const h = home();
+    const c = capture();
+    const calls = [];
+    const tty = Object.assign(new EventEmitter(), {
+      isTTY: true,
+      setRawMode: (on) => calls.push(`raw:${on}`),
+      setEncoding: () => {},
+      resume: () => calls.push('resume'),
+      pause: () => calls.push('pause'),
+    });
+    const real = Object.getOwnPropertyDescriptor(process, 'stdin');
+    const stderrWrite = process.stderr.write;
+    Object.defineProperty(process, 'stdin', { configurable: true, get: () => tty });
+    process.stderr.write = () => true;
+    try {
+      const done = offerApiKey({ env: h.env, out: c.out, err: c.err, interactive: true });
+      await new Promise((r) => setImmediate(r));
+      assert.equal(tty.listenerCount('data'), 1, 'the reader listens for key presses');
+      assert.deepEqual(calls, ['raw:true', 'resume'], 'echo is off before the first key press');
+      tty.emit('data', `${KEY}x`);
+      tty.emit('data', '\u007f');
+      tty.emit('data', '\r');
+      await done;
+    } finally {
+      Object.defineProperty(process, 'stdin', real);
+      process.stderr.write = stderrWrite;
+    }
+    assert.deepEqual(calls, ['raw:true', 'resume', 'raw:false', 'pause'], 'the terminal is restored after Enter');
+    assert.equal(tty.listenerCount('data'), 0);
+    assert.equal(JSON.parse(fs.readFileSync(configFile(h), 'utf8')).apiKey, KEY);
+    assert.ok(!(c.lines.out.join('\n') + c.lines.err.join('\n')).includes(KEY), 'the key is never printed');
   });
 });
