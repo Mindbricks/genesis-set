@@ -1,7 +1,7 @@
-# Genesis additions: Auth module authoring
+# Genesis additions: Auth module authoring, page 5: validate, build, gate
 
-These notes add to the mind-set procedure `procedures/auth-blueprint.md` (installed at
-`~/.mind-set/current/procedures/auth-blueprint.md`). Follow that procedure; at each place below,
+These notes add to the mind-set procedure `procedures/auth-blueprint/05-validate-gate.md` (installed at
+`~/.mind-set/current/procedures/auth-blueprint/05-validate-gate.md`). Follow that procedure; at each place below,
 do what this file says. They hold what is true of the Genesis compiler and the code it
 generates, and the Genesis Compiler API steps.
 

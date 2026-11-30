@@ -1,6 +1,6 @@
 // The native run environment of run-locally.md: what a service started outside compose needs.
 // Reads the page from GENESIS_SET_PACKAGE (a built package), from the corpus source of a source
-// checkout, or from the corpus of the built tree these tests ship in.
+// checkout, or from the corpus of the built tree these tests ship in; the card and its section pages.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -14,7 +14,11 @@ const PAGE = process.env.GENESIS_SET_PACKAGE
   : [path.join(here, '..', 'corpus-src', 'genesis', 'run-locally.md'), path.join(here, '..', 'corpus', 'genesis', 'run-locally.md')].find((f) =>
       fs.existsSync(f),
     ) ?? path.join(here, '..', 'corpus-src', 'genesis', 'run-locally.md');
-const text = fs.readFileSync(PAGE, 'utf8');
+// #9736: run-locally.md is a card; its sections are the pages of run-locally/ next to it.
+const PAGES = PAGE.replace(/\.md$/, '');
+const text = [PAGE, ...(fs.existsSync(PAGES) ? fs.readdirSync(PAGES).filter((f) => f.endsWith('.md')).sort().map((f) => path.join(PAGES, f)) : [])]
+  .map((f) => fs.readFileSync(f, 'utf8'))
+  .join('\n');
 
 describe('run-locally.md native run environment', () => {
   test('a native start sets TZ=UTC, in both start commands and on the database-only path', () => {

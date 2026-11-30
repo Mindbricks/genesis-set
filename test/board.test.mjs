@@ -17,6 +17,7 @@ import { runInNewContext } from 'node:vm';
 
 import { blueprintModules, hideSecrets, isUnder, nameOf, valueAt } from '../mcp/board-blueprint.mjs';
 import { blueprintModule, boardState, designDoc, frontendDoc, frontendState, interviewSummary } from '../mcp/board-data.mjs';
+import { renderBoardPage } from '../mcp/board-html.mjs';
 import { renderMarkdown } from '../mcp/board-md.mjs';
 import { boardClosed, closeBoard, ensureBoard } from '../mcp/board.mjs';
 import { keyValue } from '../mcp/key-store.mjs';
@@ -370,21 +371,21 @@ function req(port, { method = 'GET', pathName = '/', headers = {}, body } = {}) 
   });
 }
 
-// Run the served page with the DOM operations these tabs need. Requests go to the board server.
-async function renderBoardTab(port, location) {
-  const page = await req(port);
-  assert.equal(page.status, 200);
-  const script = page.text.match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)[1];
+// Run the page script with the DOM operations these tabs need.
+function renderBoardScript(html, location, fetch) {
+  const script = html.match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)[1];
   const makeNode = (tagName) => ({
     tagName,
     children: [],
     append(...nodes) { this.children.push(...nodes); },
+    replaceChildren(...nodes) { this.children = nodes; },
+    querySelector() { return null; },
     addEventListener(name, listener) { this[name] = listener; },
   });
   return new Promise((resolve, reject) => {
     runInNewContext(script, {
       document: {
-        getElementById: (id) => id === 'main' ? { replaceChildren: resolve } : {
+        getElementById: (id) => id === 'main' ? { replaceChildren: resolve, querySelector: () => null } : {
           set textContent(message) { reject(new Error(message)); },
         },
         createElement: makeNode,
@@ -394,13 +395,81 @@ async function renderBoardTab(port, location) {
       location,
       window: { addEventListener() {} },
       setInterval() {},
-      fetch: async (pathName, { method, headers }) => {
-        const response = await req(port, { pathName, method, headers });
-        return { ...response, ok: response.status === 200 };
-      },
+      fetch,
     });
   });
 }
+
+async function renderBoardTab(port, location) {
+  const page = await req(port);
+  assert.equal(page.status, 200);
+  return renderBoardScript(page.text, location, async (pathName, { method, headers }) => {
+    const response = await req(port, { pathName, method, headers });
+    return { ...response, ok: response.status === 200 };
+  });
+}
+
+async function blueprintBadges(validation) {
+  const servicePath = '$.services[0]';
+  const { errors, warnings } = validation;
+  const state = {
+    validation,
+    blueprint: {
+      name: 'cafe',
+      mtime: 1,
+      services: [{ name: 'orders', dataObjects: 0, businessApis: 0 }],
+      modules: [{ path: servicePath, label: 'orders', group: 'Services', depth: 0, errors, warnings }],
+    },
+  };
+  const html = renderBoardPage({ nonce: 'test', projectName: 'cafe' });
+  const fetch = async (pathName) => ({
+    ok: true,
+    json: async () => pathName === '/api/state' ? state : { module: { problems: [], value: {} } },
+  });
+  const overview = await renderBoardScript(html, { hash: '#blueprint' }, fetch);
+  const selected = await renderBoardScript(html, { hash: '#blueprint/' + encodeURIComponent(servicePath) }, fetch);
+  const [list, summary] = overview.children;
+  const [, module] = selected.children;
+  const chips = (row) => row.children
+    .filter((node) => node.className?.startsWith('chip '))
+    .map(({ className, textContent }) => [className, textContent]);
+  return {
+    summary: chips(summary.children[1]),
+    list: chips(list.children.find((row) => row.title === servicePath)),
+    heading: chips(module.children[0]),
+  };
+}
+
+test('Blueprint validation badges show both counts in the summary, module row, and heading', { timeout: 10000 }, async () => {
+  assert.deepEqual(await blueprintBadges({ available: true, errors: 1, warnings: 2 }), {
+    summary: [['chip bad', '1 error(s)'], ['chip warn', '2 warning(s)']],
+    list: [['chip bad', '1'], ['chip warn', '2']],
+    heading: [['chip bad', '1 error(s)'], ['chip warn', '2 warning(s)']],
+  });
+});
+
+test('Blueprint validation badges preserve single counts and the clean and unavailable states', { timeout: 10000 }, async () => {
+  assert.deepEqual(await blueprintBadges({ available: true, errors: 1, warnings: 0 }), {
+    summary: [['chip bad', '1 error(s)']],
+    list: [['chip bad', '1']],
+    heading: [['chip bad', '1 error(s)']],
+  });
+  assert.deepEqual(await blueprintBadges({ available: true, errors: 0, warnings: 2 }), {
+    summary: [['chip warn', '2 warning(s)']],
+    list: [['chip warn', '2']],
+    heading: [['chip warn', '2 warning(s)']],
+  });
+  assert.deepEqual(await blueprintBadges({ available: true, errors: 0, warnings: 0 }), {
+    summary: [['chip ok', 'Valid']],
+    list: [],
+    heading: [['chip ok', 'No problems']],
+  });
+  assert.deepEqual(await blueprintBadges({ available: false }), {
+    summary: [['chip idle', 'Not validated']],
+    list: [],
+    heading: [],
+  });
+});
 
 describe('the board server', () => {
   afterEach(() => closeBoard());

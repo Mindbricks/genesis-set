@@ -3,6 +3,29 @@
 The package follows semantic versioning. Each release names the mind-set range it needs
 (`dependencies["@mindbricks/mind-set"]` in `package.json`).
 
+## 0.12.0 (pre-release)
+
+- **Needs mind-set 0.4.0** (`^0.4.0`): every skill cites mind-set's core rules by id
+  (`guides/core-rules.md`, `CR1` to `CR22`), which mind-set 0.4.0 introduces.
+- **Four corpus pages are cards** (#9736). `genesis/compiler-api.md`, `testing.md`,
+  `run-locally.md` and `custom-code.md` keep their names and now hold the steps and every rule as
+  an id with one line (`GCA`, `GTS`, `GRL`, `GCC` + section + number), at most 8 KB each; the
+  full text of each section moved word for word to a page of its own in the folder of the same
+  name (`genesis/compiler-api/04a-validate-tools.md`, ...). Read the card once and open a page
+  only when a rule needs its detail. What the compiler-api, run-and-test and generated-code
+  skills load up front (the skill and its cards) drops from about 13k / 20k / 11k tokens to
+  about 3.5k / 5k / 2.5k.
+- **Additions follow the mind-set cards** (#9737). mind-set 0.4.0 splits its module procedures
+  and the payment and subscription howtos into a card and section pages, so their Genesis
+  additions moved with the steps they change: `genesis/procedures/auth-blueprint/05-validate-gate.md`,
+  `notifications-blueprint/03-write-validate-ux.md`, `bff-blueprint/03-write-ux-validate.md`,
+  `agent-hub-blueprint/04-write-ux-validate.md`, `howto-payment-flow/09-validate-verify-report.md`
+  and `howto-subscription/05-renewal-verify-report.md` (the payment and subscription ladders);
+  `howto-payment-flow.md` and `howto-subscription.md` keep the additions to the cards' own steps.
+- **Shorter skills.** Every skill body says what it is for, its steps, the documents it loads
+  (the card first) and when it is done, and cites the card and core-rule ids instead of restating
+  the rules; the compiler-api skill no longer carries its own copy of the compile procedure.
+
 ## 0.11.0 (pre-release)
 
 - **Needs mind-set 0.3.0** (`^0.3.0`): the custom-code page and the generated-code skill link to

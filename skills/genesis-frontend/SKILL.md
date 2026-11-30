@@ -6,96 +6,66 @@ description: Build the frontend of a genesis project from the frontend prompt do
 # Building the frontend from the prompt docs
 
 The Genesis compiler generates a **frontend service** next to the backend services: a briefing
-package, not an app. It holds the prompt catalog (`docs/NN-<slug>.md` and the index
-`docs/README.md`), the architect documents (`docs/architect/`), and `project.json` (every API of
-every service, with request and response shapes). The frontend app is written into the same
-folder: the app files are the user's, and every later delivery keeps them and replaces only the
-generated set.
+package, not an app. It holds the prompt catalog (`docs/NN-<slug>.md`, index `docs/README.md`),
+the architect documents (`docs/architect/`) and `project.json` (every API of every service, with
+request and response shapes). The app is written into the same folder: its files are the
+user's, and every later delivery keeps them and replaces only the generated set.
 
-The delivery tool, its archive and the manifest rule are in `{{CORPUS}}/genesis/compiler-api.md`
-(section 7, Where the code goes).
+For: building or extending the frontend of a genesis project, step by step with subagents. Not
+for: the backend design (mind-set), compiling (genesis-compiler-api), choosing the design system
+(genesis-design-system, which this skill calls first).
+
+## Documents
+
+- Read `{{MIND_SET}}/guides/core-rules.md` once; the rules below are cited by id.
+- Delivery and the manifest rule: the card `{{CORPUS}}/genesis/compiler-api.md` (GCA5.4, GCA7.3,
+  GCA7.4); its pages on demand (CR22).
+- Yours, in this order, never a subagent's: `<frontend folder>/README.md` (no mock data for a
+  screen whose API exists; every screen reads and writes a real API; the reading order is not the
+  scope), `docs/README.md` (tiers, the minimal read-first set per service), `docs/architect/`,
+  `design/frontend-spec.md`, `design/DESIGN_SYSTEM.md`. Never the whole catalog front to back:
+  one service with its reference docs runs past 100k tokens.
 
 ## Before you start
 
-1. **The backend is compiled** and its services build (genesis-compiler-api).
-2. **The frontend service is compiled and delivered:**
-   - compile it: `genesis_buildService` with `serviceName: "frontend"`;
-   - deliver it: `genesis_deliverService` with its jobId, into `<project>/<codename>-frontend-service/`.
-   If it answers `GENESIS_DELIVERY_NOT_ENABLED` (Genesis turned delivery off for the account), the
-   build stays a dry run and there are no prompt docs on this machine. Tell the user and stop here; do not
+1. The backend is compiled (genesis-compiler-api).
+2. The frontend service is compiled (`genesis_buildService`, `serviceName: "frontend"`) and
+   delivered (`genesis_deliverService` into `<project>/<codename>-frontend-service/`).
+   `GENESIS_DELIVERY_NOT_ENABLED`: no prompt docs on this machine; tell the user and stop, never
    write the frontend from memory.
-3. **A design system is chosen:** `design/DESIGN_SYSTEM.md` exists, or run genesis-design-system
-   now.
-4. **The frontend spec:** `design/frontend-spec.md` (from the design flow). The same text may be
-   in `docs/architect/frontend-spec.md` of the frontend folder.
+3. `design/DESIGN_SYSTEM.md` exists, or run genesis-design-system now.
+4. `design/frontend-spec.md` (also in `docs/architect/frontend-spec.md`).
 
-## Read, in this order (you, not a subagent)
+## Steps
 
-1. `<frontend folder>/README.md`. It sets three hard rules:
-   - no mock data for a screen whose API exists;
-   - every screen reads and writes a real API;
-   - the reading order is not the scope.
-2. `docs/README.md`: the tiers (start, core, feature, reference), the minimal read-first set per
-   service, and the docs left out on purpose.
-3. `docs/architect/` when present, then `design/frontend-spec.md` and `design/DESIGN_SYSTEM.md`.
+Record them in `design/frontend-progress.md` (Step, Docs, Status: waiting, in progress, done,
+blocked; Notes), updated at each start and end; the user follows it on the board's Frontend tab.
 
-Never read the whole catalog front to back: one service with its reference docs runs past 100k
-tokens. A subagent gets only the docs of its step.
-
-## Plan and record it
-
-Write `design/frontend-progress.md`: one table with a row per step (Step, Docs, Status, Notes).
-- The status is one of: waiting, in progress, done, blocked.
-- Update the row when a step starts and when it ends.
-- The user follows it on the board (Frontend tab), so keep it current.
-
-The steps:
-
-1. **Scaffold** (yours). The app stack comes from the frontend spec; if it names none, ask once
-   and propose React + Vite + TypeScript. The scaffold sets up:
-   - the design system's tokens in one theme (CSS variables or the UI library's theme);
-   - one API client: the host is a build-time setting per environment, joined to the service
-     path from `project.json` `info.baseUrl`, never a hard-coded host;
-   - the auth flow from the start tier (the project overview and the Authentication doc);
-   - routing and the layout shell.
-2. **One step per business service**, in the order of `docs/README.md`'s minimal read-first
-   table:
-   - the service's core docs (Service, Business APIs with its Candidate screens, Data objects);
-   - then its feature docs.
-3. **One step per cross-cutting feature doc** that applies (cart, uploads, payments, realtime...),
+1. **Scaffold** (yours): the stack from the spec (else ask once, propose React + Vite +
+   TypeScript); the design tokens in one theme; one API client whose host is a build-time setting
+   joined to `project.json` `info.baseUrl`; the auth flow of the start tier; routing and layout.
+2. **One step per business service**, in the order of `docs/README.md`'s read-first table: its
+   core docs (Service, Business APIs with Candidate screens, Data objects), then its feature docs.
+3. **One step per cross-cutting feature doc** that applies (cart, uploads, payments, realtime),
    unless the doc says the feature is unavailable.
-4. **Verify** against the running backend (genesis-run-and-test): every screen loads real data,
-   and every action calls its API.
+4. **Verify** against the running backend (genesis-run-and-test): real data on every screen,
+   every action calls its API.
 
-## Each step's subagent brief
+Each subagent's brief is complete: its docs, `project.json`, `design/DESIGN_SYSTEM.md` (Agent
+Prompt Guide and Quick Start first), `design/frontend-spec.md`; the app's layout, API client,
+routing and theme with files to imitate; the rules (no mocks, a screen without an API is a
+reported contract gap; design tokens only; the look, never the brand). Done means the app builds
+and type-checks, each screen is listed with its API, and the gaps are listed. Run the steps one
+at a time; after each, build, update the progress file and show the user.
 
-Give each subagent a complete brief; it knows nothing else:
-- **Its input files** (paths): this step's docs, `project.json` (the shapes), `design/DESIGN_SYSTEM.md`
-  (its Agent Prompt Guide and Quick Start first) and `design/frontend-spec.md`.
-- **The app's conventions:** the folder layout, the API client, routing and the theme, with the
-  files to imitate.
-- **The rules:**
-  - no mocks; a screen with no API is a contract gap: report it, do not invent it;
-  - use the design tokens, never ad-hoc colors or sizes;
-  - the look of the design system, never its brand.
-- **Done** means: the app builds and type-checks, each screen of the step is listed with the API
-  it uses, and the gaps are listed.
+## Afterwards
 
-Run the steps one at a time: each builds on the app the previous one left. After each step,
-build the app, update the progress file and show the user what changed before the next step.
+- Deploying the app: genesis-deploy, its Frontend section (`FRONTEND_URL` on every backend).
+- A blueprint change: rebuild and re-deliver the frontend service, `git diff` the docs, run a
+  step for the screens they touch. A screen that needs a missing API is a blueprint change
+  (openappl-blueprint-authoring), never a frontend workaround (CR10).
 
-## Deploying the app
+## Done when
 
-Genesis does not deploy the frontend and writes no deploy files for it. When the user wants the app
-online, the genesis-deploy skill (its Frontend section) covers it: the target is the user's
-choice, you write the deploy config in the app, the API host stays a build-time setting, and
-every backend service gets the frontend's address as `FRONTEND_URL`.
-
-## When the backend changes
-
-Rebuild and re-deliver the frontend service after a blueprint change. The generated set is
-replaced and the app is kept. Then compare the docs that changed (`git diff` in the frontend
-folder) and run a step for the screens they touch.
-
-A gap the docs reveal (a screen that needs an API the blueprint lacks) is a blueprint change
-(openappl-blueprint-authoring). Never patch around it in the frontend.
+Every step of the progress file is done or blocked with its gap, and the app builds against the
+real backend.

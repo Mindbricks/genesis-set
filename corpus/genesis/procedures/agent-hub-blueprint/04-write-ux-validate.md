@@ -1,7 +1,7 @@
-# Genesis additions: AgentHub module authoring
+# Genesis additions: AgentHub module authoring, page 4: write order, UX intent, validate and gate
 
-These notes add to the mind-set procedure `procedures/agent-hub-blueprint.md` (installed at
-`~/.mind-set/current/procedures/agent-hub-blueprint.md`). Follow that procedure; at each place below,
+These notes add to the mind-set procedure `procedures/agent-hub-blueprint/04-write-ux-validate.md` (installed at
+`~/.mind-set/current/procedures/agent-hub-blueprint/04-write-ux-validate.md`). Follow that procedure; at each place below,
 do what this file says. They hold what is true of the Genesis compiler and the code it
 generates, and the Genesis Compiler API steps.
 

@@ -6,46 +6,43 @@ description: Choose and apply the design system the frontend of a genesis projec
 # The design system of the frontend
 
 One design system keeps every screen of the frontend in one visual language, whichever agent or
-subagent writes it. Genesis serves a catalog of style references: per system its tokens (colors,
-typography, spacing, radii, elevation), components, imagery rules, do's and don'ts and a prompt
-guide for agents. The project follows exactly one, in `design/DESIGN_SYSTEM.md`.
+subagent writes it. Genesis serves a catalog of style references (tokens, components, imagery
+rules, do's and don'ts, a prompt guide for agents). The project follows exactly one, in
+`design/DESIGN_SYSTEM.md`.
 
-The two tools and their REST routes are in `{{CORPUS}}/genesis/compiler-api.md` (sections 4 and 9).
+For: choosing and applying it before the first frontend work, or when the user asks for another
+look. Not for: the backend design (mind-set), compiling (genesis-compiler-api). A project that has
+`design/DESIGN_SYSTEM.md` keeps it unless the user asks.
 
-## When
+## Documents
 
-- Before the first frontend or UI work of the project, after `design/frontend-spec.md` exists
-  (or after the user said what the frontend is for, when the design was skipped).
-- When the user asks for another look. Otherwise a project that has `design/DESIGN_SYSTEM.md`
-  keeps it: follow it, do not propose a new one.
+- Read `{{MIND_SET}}/guides/core-rules.md` once; the rules below are cited by id.
+- `design/frontend-spec.md` (users, platform, tone, density, light or dark).
+- The two tools and their REST routes: the card `{{CORPUS}}/genesis/compiler-api.md` (its tool
+  table; pages 04a and 09 on demand).
 
 ## Steps
 
-1. **Read what the frontend is for.** `design/frontend-spec.md`: the users, the platform (web,
-   mobile web, admin tool), the tone, how dense the screens are, light or dark. Without it, ask
-   the user at most three short questions: who uses it, what mood (calm, playful, premium,
-   technical), light or dark.
-2. **List the catalog:** `genesis_listDesignSystems` (optionally one `theme`). The compact rows
-   carry the slug, name, tagline, theme, similar brands and two key colors. Shortlist from
-   them, then call it again with `slugs` for the summaries and colors of your shortlist.
-3. **Propose five.** Pick the five that fit best and show each as: name, theme, the tagline, and
-   one reason tied to the spec ("dense tables and a dark theme for an operations console").
-   Different characters, not five variants of one look. Say that any other system of the
-   catalog can be named too, and that the board shows the choice once applied.
-4. **The user picks.** Never pick silently. If the user declines all of them, say once that the
+1. **Read what the frontend is for** in `design/frontend-spec.md`. Without it, ask at most three
+   short questions: who uses it, what mood (calm, playful, premium, technical), light or dark.
+2. **List the catalog:** `genesis_listDesignSystems` (optionally one `theme`); shortlist from the
+   compact rows, then call it again with `slugs` for their summaries and colors.
+3. **Propose five** of different character: name, theme, tagline, one reason tied to the spec.
+   Any other system of the catalog can be named too.
+4. **The user picks** (CR18). Never pick silently; if the user declines all, say once that the
    screens will be less consistent, and go on without one.
-5. **Apply:** `genesis_applyDesignSystem` with the slug. It writes `design/DESIGN_SYSTEM.md`
-   (replacing a previous one) and the board shows it under Overview, Design system.
+5. **Apply:** `genesis_applyDesignSystem` with the slug writes `design/DESIGN_SYSTEM.md`
+   (replacing a previous one); the board shows it under Overview, Design system.
 
 ## Using it in the frontend work
 
-- Every frontend brief (yours or a subagent's) includes `design/DESIGN_SYSTEM.md` next to
-  `design/frontend-spec.md` and the API contract (openappl-blueprint-contract). Read its Agent
-  Prompt Guide and Quick Start first, then the tokens.
-- Put the tokens into one place in the frontend (CSS variables or the theme of the UI library)
-  and use them everywhere; no ad-hoc colors or sizes.
-- **A style reference, not a brand.** The systems are named after products whose look they
-  describe. Take the look, never the brand: no brand name, logo, mascot, product photography or
-  copy in the user's product, and no proprietary font. Use the fallback fonts the file names, or
-  a freely licensed font of the same character. The product keeps its own name and identity.
+- Every frontend brief carries `design/DESIGN_SYSTEM.md` next to `design/frontend-spec.md` and
+  the API contract (openappl-blueprint-contract); its Agent Prompt Guide and Quick Start first.
+- The tokens live in one place (CSS variables or the UI library's theme); no ad-hoc colors.
+- **A style reference, not a brand:** take the look, never the brand (no name, logo, mascot,
+  product photography, copy or proprietary font); use the fallback fonts the file names.
 - The user may edit `design/DESIGN_SYSTEM.md`; edits stay until another system is applied.
+
+## Done when
+
+`design/DESIGN_SYSTEM.md` holds the system the user picked, or the user declined and was told.

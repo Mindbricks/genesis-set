@@ -11,100 +11,55 @@ description: PRE-RELEASE. Compile a validated OpenAPPL blueprint into service co
 > tool answers `GENESIS_UNREACHABLE`, say so plainly and stop: never claim a validation or a
 > build happened.
 
-The guide is `{{CORPUS}}/genesis/compiler-api.md`. Read it fully before the first call. Reading a
-service build's result is `{{CORPUS}}/genesis/compile-results.md`.
+For: validating and compiling a mind-set blueprint, following each service build, delivering it,
+drawing the diagrams. Not for: writing the blueprint (mind-set), running or testing the services
+(genesis-run-and-test), deploying them (genesis-deploy).
 
-## Before you call
+## Documents
 
-1. The blueprint is written and validated with mind-set (the openappl-blueprint-authoring skill
-   and `mindset validate blueprint.json`, schema `{{MIND_SET}}/openappl.json`). Follow the
-   mind-set procedure `{{MIND_SET}}/procedures/project-lifecycle.md` with its Genesis additions
-   `{{CORPUS}}/genesis/procedures/project-lifecycle.md`.
-2. Identity is the blueprint's: the codename is `projectSettings.basicSettings.name`; a new
-   blueprint gets a stable project id (a UUID) once. Write no binding file or other compiler file
-   into the project folder.
-3. The `genesis_*` tools are there (the MCP server `genesis`; `genesis install` registers it,
-   then restart the agent). A call that answers `GENESIS_API_KEY_MISSING` carries the message that
-   tells the user where to create the key (the Genesis portal's API keys page) and how to set it
-   (`GENESIS_API_KEY`, or `genesis config set-key` in their own terminal): pass it on. The
-   easiest way for the user is the local key page: `genesis_requestKey` with
-   `name: "genesis-api-key"` answers its link; then check `genesis_listKeys`. Never ask for the key
-   in the chat, never write it into a file, never print it.
-4. In a genesis project (`genesis init` made it), the user follows the work on the project board:
-   `genesis_openBoard` gives its link (the user opens it with `genesis board`). Offer it when a
-   build finishes or the user asks where to see the project.
+- Read `{{MIND_SET}}/guides/core-rules.md` once; the rules below are cited by id.
+- The card `{{CORPUS}}/genesis/compiler-api.md`: read it fully before the first call. It holds the
+  call order, the arguments of every tool and the failure codes. Its pages
+  (`{{CORPUS}}/genesis/compiler-api/`) on demand, each once per run (CR22).
+- A build's result: `{{CORPUS}}/genesis/compile-results.md`.
+- The lifecycle: `{{MIND_SET}}/procedures/project-lifecycle.md` with its Genesis additions
+  `{{CORPUS}}/genesis/procedures/project-lifecycle.md`; the schema `{{MIND_SET}}/openappl.json`.
 
-## The calls
+## Steps
 
-1. `genesis_validateApplication` with `blueprintPath` (absolute). Fix every error, judge every
-   warning: a valid answer carries its `warnings` too (record each one you keep in the mind-set
-   warnings ledger). While iterating on one service, `genesis_validateService` with `fragmentPath` is the
-   fast loop; add `rootPath` (the blueprint file, or a file with its `projectSettings` and
-   `authentication`) so roles, user properties and providers are judged too. `notChecked` is not
-   a pass, so finish with the whole blueprint.
-   Both answers are compact: the first 50 errors in full (`errorsTotal`; `errorsOffset` pages the
-   rest, `errorCodes` counts every code), warnings grouped by code (`warningsByCode`, with the
-   first 5 paths of each) and `notChecked` grouped by context (`notCheckedByContext`). Fix by
-   code; ask for `includeWarnings: true` / `includeNotChecked: true` only when you need every path.
-   On the next round pass the `blueprintHash` of your last answer as `previousBlueprintHash`: the
-   answer then lists only the new findings, with `delta` (the resolved ones and the unchanged
-   counts), so a warning you already judged is not read again.
-   A `corpusWarning` (once per session) says the local mind-set corpus is older than the
-   compiler's `openapplVersion`: tell the user to run `mindset update` before more authoring.
-2. Author everything and validate everything first, then compile each service once. A dry run
-   needs no credit; a pushed service is charged 1 credit per 1000 added lines (`tokens` on a job
-   is its credit; the runtime library is never charged and shows apart as `runtime`). Compile `auth` first when the others or the tests need it. Builds use the API
-   key: a sign-in token can expire mid-build.
-3. `genesis_buildService` per service, with `deployTargets` when the user wants deploy files.
-   Keep the returned `idempotencyKey`; after a lost answer, call again with the same key and the
-   same arguments (never a second build).
-   - **What the code carries:** a nodejs build strips the comments of `src/**/*.ts`, ships no
-     unit tests (`npm test` passes with none) and takes the runtime as the npm package
-     `@mindbricks/genesis-common` at one exact version (no `src/common/`) by default. Pass
-     `buildOptions: { stripComments: false }`, `{ includeUnitTests: true }` or
-     `{ runtimePackage: false }` (copy the runtime into `src/common/`) only when the user wants
-     the comments, the tests or the copy; another language takes no `buildOptions`. A job whose
-     `runtimeMode` is `copy` with a reason copied the runtime because no published version
-     matched: the service is complete, nothing to fix.
-   - **Where the code goes:** ask the user once whether to push to their GitHub or GitLab, and
-     where (`target: { provider, namespace, baseBranch? }`: their account, an organization or a
-     GitLab group). A push writes one commit per changed service straight to the base branch of
-     `<codename>-<service>-service`, creating the repository if needed; confirm the target with
-     the user before the first push. Without a target the build is a dry run. `dryRun: true` with
-     a target shows what a push would change and writes nothing.
-   - `GENESIS_GIT_NOT_CONNECTED` / `GENESIS_GIT_RECONNECT_REQUIRED`: the user connects (or
-     reconnects) the account in the Genesis portal; then build again. Never ask for a git token.
-4. `genesis_getServiceBuild` with the `jobId`: 5 s, 10 s, then every 30 s, until `succeeded`,
-   `failed`, `cancelled` or `skipped`. Never report a build you did not see finish. The answer is
-   compact: `fileSummary` (count, lines, the top folders) instead of the file list, and the last
-   10 log lines of a succeeded job. Ask for more only when you need it: `includeFiles: true`
-   with `filesPrefix` / `filesOffset` / `filesLimit` (default 200) pages the list, `includeLog:
-   true` gives the whole log tail (a failed job always has it).
-   `402 GENESIS_ACCESS_REQUIRED` / `GENESIS_INSUFFICIENT_CREDIT` are the account's plan: tell the
-   user to choose a plan or top up on the Genesis portal; never retry them in a loop.
-5. Report per service: status, added / deleted lines, files, deploy artifacts, every error code,
-   and for a push the repository `url`, `result` (`pushed` / `unchanged`) and `commitSha`.
-   A failure is a blueprint fault (fix, validate, compile that service again) or a compiler fault
-   (report it with the job id and the exact error).
-6. `genesis_getBuilds` finds earlier builds and their job ids (filter by `codename`).
-7. A pushed service is in the user's repository: pull or clone it there. Otherwise deliver
-   each succeeded service: `genesis_deliverService` with its jobId (first with
-   `dryRun: true` when the service folder already holds work, to show the user the plan). Then
-   start the run-and-test skill. If it answers `GENESIS_DELIVERY_NOT_ENABLED` (Genesis turned
-   delivery off for the account), a successful dry run provides a report and inventory only;
-   say so and stop there.
+1. **Before the first call.** The blueprint is valid for mind-set (openappl-blueprint-authoring,
+   `mindset validate blueprint.json`). Identity is the blueprint's (GCA2.1): write no binding
+   file. The `genesis_*` tools are loaded (GCA3.1).
+2. **The key.** `GENESIS_API_KEY_MISSING` carries the message that says where to create the key
+   and how to set it (`GENESIS_API_KEY`, or `genesis config set-key` in the user's own terminal):
+   pass it on. The easiest way is `genesis_requestKey` with
+   `name: "genesis-api-key"` (give the user its link), then `genesis_listKeys` (GCA3.2, GCA3.4).
+   Never in the chat, a file or the output (GCA3.3, CR19).
+3. **Validate** with `genesis_validateApplication`, then the fragment loop with
+   `genesis_validateService` (GCA4.1 to GCA4.10): pass `previousBlueprintHash` from the second
+   round on (GCA4.7), judge every warning into the warnings ledger (GCA4.9, CR14), act on a
+   `corpusWarning` (GCA4.4).
+4. **Compile once** (GCA5.1, GCA6.1 to GCA6.4): `genesis_buildService` per service in the answered
+   order. Ask the user once whether and where to push, and confirm the `target` before the first
+   push (GCA4.12, GCA7.1, GCA7.2). `GENESIS_GIT_NOT_CONNECTED` / `GENESIS_GIT_RECONNECT_REQUIRED`:
+   the user connects git in the portal; never ask for a git token. `buildOptions` only when the
+   user wants comments, tests or the runtime copy (GCA4.11); a job with `runtimeMode: copy` is
+   complete. Keep the `idempotencyKey` (GCA4.13).
+5. **Follow** each `jobId` with `genesis_getServiceBuild` (GCA4.14, GCA4.15).
+   `402 GENESIS_ACCESS_REQUIRED` / `GENESIS_INSUFFICIENT_CREDIT`: the user chooses a plan or tops
+   up on the portal; never retry them in a loop. `genesis_getBuilds` finds a lost job (GCA4.16).
+6. **Report** per service (GCA5.3): status, lines, files, deploy artifacts, every error code, and
+   for a push `url`, `result`, `commitSha`. Route each failure (CR16).
+7. **Bring it home** (GCA5.4): a pushed service is pulled; otherwise `genesis_deliverService`
+   (first with `dryRun: true` when the folder holds work). `GENESIS_DELIVERY_NOT_ENABLED`: say a
+   dry run gives a report only, and stop. Then hand over to genesis-run-and-test.
+8. **Diagrams** with `genesis_buildDiagrams` when the user wants to see the design and after each
+   blueprint change (GCA4.17); point at the board's Diagrams tab (`genesis_openBoard`), never
+   paste Mermaid. In a genesis project offer the board when a build finishes.
 
-## The diagrams
+Not available yet: `repo`, `push: "pr"`, a usage endpoint (GCA10.1). Say so when asked.
 
-`genesis_buildDiagrams` draws every diagram of the blueprint (architecture, data model, event
-flow, and every diagram they open) into `diagrams/diagrams.json` of the project. It is free and
-needs no build: use it when the user wants to see the design, after the blueprint validates, and
-again after each blueprint change (the board flags a set drawn from an older blueprint). Its
-answer is a summary; point the user at the board's Diagrams tab (`genesis_openBoard`) instead of
-pasting Mermaid into the chat. A build of the `document` service carries the same set. The
-guide's section 4.7 describes the file.
+## Done when
 
-## Not available yet
-
-Reading the blueprint from git (`repo`), pull-request mode (`push: "pr"`) and a usage endpoint:
-the guide's section 10. Do not call them; say so when asked.
+Every service of the answered order has a final job status you saw, is reported with its codes,
+and each succeeded one is pulled or delivered (or the dry-run limit was said).

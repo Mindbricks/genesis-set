@@ -8,43 +8,44 @@ description: Run, debug and test the services the Genesis compiler generated, on
 Genesis never runs anything for the user: you run the generated services with the user's own
 tools. Everything stays on the user's machine; nothing is sent to Genesis.
 
-## Read first
+For: starting the stack, health, reproducing and routing a failure, the API test suite, the test
+transport, the sample-data seed. Not for: compiling (genesis-compiler-api) or deploying to a host
+(genesis-deploy).
 
-- `{{CORPUS}}/genesis/run-locally.md`: what a generated service repository holds, env precedence,
-  ports and signing keys, starting the stack, health, reproducing a failure, whose fault it is.
-- `{{CORPUS}}/genesis/testing.md`: the test suite, identity bootstrap, fixtures, the test
-  transport, reasoned skips, triage, and the sample-data seed.
-- The test plan and the test report are mind-set's documents:
-  `{{MIND_SET}}/procedures/design/writers/test-plan.md` and
-  `{{MIND_SET}}/procedures/design/writers/test-report.md`. Write them as mind-set says; run them
-  as the pages above say.
+## Documents
+
+- Read `{{MIND_SET}}/guides/core-rules.md` once; the rules below are cited by id.
+- The card `{{CORPUS}}/genesis/run-locally.md` (start sequence, health, checklist) before the
+  first start; the card `{{CORPUS}}/genesis/testing.md` (layout, steps) before the first test.
+  Their pages (`{{CORPUS}}/genesis/run-locally/`, `{{CORPUS}}/genesis/testing/`) on demand, each
+  once per run (CR22).
+- The test plan and report are mind-set's: `{{MIND_SET}}/procedures/design/writers/test-plan.md`
+  and `{{MIND_SET}}/procedures/design/writers/test-report.md`. Write them as mind-set says.
+- Payment and subscription flows: `{{CORPUS}}/genesis/procedures/howto-payment-flow.md` and
+  `{{CORPUS}}/genesis/procedures/howto-subscription.md`, next to their mind-set procedures.
 
 ## Steps
 
-1. Check out every service repository of the build side by side, at the commit of the build you
-   test: the job's `commitSha` when the build pushed (a build with a `target`), otherwise the
-   service folders `genesis_deliverService` wrote, or wherever the user keeps the generated code.
-2. Start the stack: the `docker-compose` deploy files when the build asked for them
-   (`deploy/docker-compose/README.md`), or one service natively (`npm run dev`) against local
-   infrastructure. Generate an Ed25519 signing key per service first.
-   Check the container runtime first (`docker info`). When there is none, follow run-locally.md
-   section 4c: the user installs one (OrbStack or Docker Desktop on macOS, Docker Engine on
-   Linux, Docker Desktop with WSL 2 on Windows), or one service runs natively against a
-   database only, with what is missing said up front.
-   Mail and SMS: the mail sink is infrastructure like the database, never an env edit. The
-   docker-compose stack runs it; for a service run natively, start the Mailpit of run-locally.md
-   ("Mail and SMS while you run locally") on the `localhost:10465` its `.dev.env` names. The user
-   reads the mails and codes on the project board's Mail tab.
-3. Wait for `/health` to say ready (`readiness.ready: true`, `boot.state: ready`). A 200 alone is
-   only alive.
-4. Run the suite; drive what HTTP cannot reach through the test transport as super-admin; never
-   weaken an assertion to get green. A machine token for a PEER service is minted only when that
-   peer's own JWKS document, at the address the minting service has for it, reports a verified
-   language (`mbLanguage`); a `422 TEST_TRANSPORT_TARGET_UNVERIFIED` names the reason in
-   `extra.targetLanguage` (testing.md, the test transport).
-5. A failure: reproduce it, then route the fix (blueprint, custom code, the user's own deploy, or
-   a compiler fault reported with the job id). Never patch a generated file.
-6. Payment and subscription flows: follow the ladders in
-   `{{CORPUS}}/genesis/procedures/howto-payment-flow.md` and
-   `{{CORPUS}}/genesis/procedures/howto-subscription.md` next to their mind-set procedures.
-7. Report what ran, what passed, what was skipped and why, and what is still running.
+1. **Check out** every service repository side by side at the build's commit: the job's
+   `commitSha` for a pushed build, otherwise the folders `genesis_deliverService` wrote (GRL1.3).
+2. **Start** by the run-locally card's start sequence: `docker info` first; no runtime is
+   GRL4.11 (the user installs one, or one service runs natively on a database only). The
+   `docker-compose` files (GRL4.1, GRL4.2) or one service natively (GRL4.7). One Ed25519 key per
+   service (GRL3.2). Credentials only through `genesis_requestKey` and
+   `genesis_writeKeyToEnvFile` (GRL4.5, CR19). Mail and SMS go to the sink, read on the board's
+   Mail tab (GRL4.6).
+3. **Health:** wait for `readiness.ready: true` and `boot.state: ready`; a 200 alone is only
+   alive (GRL6.1, GRL6.2).
+4. **Test** by the testing card's steps: copied routes (GTS2.3), one case per designer API
+   (GTS2.1, GTS2.2), the three actors (GTS5.1), the test transport as super-admin for Kafka, cron,
+   internal and machine-only rows (GTS7.1 to GTS7.4; a peer mint can answer
+   `422 TEST_TRANSPORT_TARGET_UNVERIFIED`, its `extra.targetLanguage` says why), the gate
+   (GTS4.1). Never weaken an assertion (GTS8.3).
+5. **A failure:** reproduce it (GRL8.1, GRL8.2), classify it (GTS9.1, GTS9.2), route the fix
+   (GRL9.1, CR16). Never patch a generated file (CR10).
+6. **Seed** sample data when asked (GTS10.1 to GTS10.4).
+
+## Done when
+
+The run-locally checklist holds (GRL10.1), the gate passes with every fail classified, and the
+report says what ran, passed, was skipped and why, and what is still running.

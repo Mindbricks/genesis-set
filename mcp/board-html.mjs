@@ -285,8 +285,11 @@ const SCRIPT = `
     const card = el('section', 'card');
     card.append(el('h2', '', 'Blueprint'));
     const r = el('div', 'row'); r.append(el('span', 'grow', b.name ? 'Project ' + b.name : 'blueprint.json'));
-    if (v && v.available) r.append(el('span', 'chip ' + (v.errors ? 'bad' : v.warnings ? 'warn' : 'ok'), v.errors ? v.errors + ' error(s)' : v.warnings ? v.warnings + ' warning(s)' : 'Valid'));
-    else r.append(el('span', 'chip idle', 'Not validated'));
+    if (v && v.available) {
+      if (v.errors) r.append(el('span', 'chip bad', v.errors + ' error(s)'));
+      if (v.warnings) r.append(el('span', 'chip warn', v.warnings + ' warning(s)'));
+      if (!v.errors && !v.warnings) r.append(el('span', 'chip ok', 'Valid'));
+    } else r.append(el('span', 'chip idle', 'Not validated'));
     card.append(r);
     if (v && v.first && v.first.length) { const ul = el('ul', 'small'); for (const m of v.first) ul.append(el('li', 'doc', m)); card.append(ul); }
     const t = el('table'); const tr = el('tr'); for (const c of ['Service', 'Data objects', 'Business APIs']) tr.append(el('th', '', c));
@@ -343,7 +346,7 @@ const SCRIPT = `
       r.append(el('span', 'grow', m.label));
       if (typeof m.count === 'number') r.append(el('span', 'small muted', String(m.count)));
       if (m.errors) r.append(el('span', 'chip bad', String(m.errors)));
-      else if (m.warnings) r.append(el('span', 'chip warn', String(m.warnings)));
+      if (m.warnings) r.append(el('span', 'chip warn', String(m.warnings)));
       r.addEventListener('click', function () { window.scrollTo(0, 0); location.hash = '#blueprint/' + encodeURIComponent(m.path); });
       list.append(r);
     }
@@ -353,8 +356,8 @@ const SCRIPT = `
     const head = el('div', 'row');
     head.append(el('h2', 'grow', row.label));
     if (row.errors) head.append(el('span', 'chip bad', row.errors + ' error(s)'));
-    else if (row.warnings) head.append(el('span', 'chip warn', row.warnings + ' warning(s)'));
-    else if (v && v.available) head.append(el('span', 'chip ok', 'No problems'));
+    if (row.warnings) head.append(el('span', 'chip warn', row.warnings + ' warning(s)'));
+    if (v && v.available && !row.errors && !row.warnings) head.append(el('span', 'chip ok', 'No problems'));
     const copy = el('button', '', 'Copy path');
     copy.addEventListener('click', function () {
       navigator.clipboard.writeText(pick).then(function () { say('Path copied', 'ok'); }, function () { say('Copy failed: the path is ' + pick, 'err'); });
